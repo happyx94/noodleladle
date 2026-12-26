@@ -13,7 +13,7 @@ final class IntegrationTests: XCTestCase {
             if env["COMFYUI_REQUIRED"] == "1" { XCTFail("COMFYUI_URL must be set in CI") }
             throw XCTSkip("COMFYUI_URL not set")
         }
-        return ComfyUIClient(baseURL: url)
+        return try ComfyUIClient(baseURL: url)
     }
 
     private func workflow(_ image: String) throws -> Workflow {
@@ -35,12 +35,11 @@ final class IntegrationTests: XCTestCase {
         let uploaded = try await comfy.uploadImage(TinyPNG.solid(width: 8, height: 8, rgb: (255, 0, 0)), filename: "noodleladle-red.png", overwrite: true)
         XCTAssertEqual(uploaded.type, "input")
 
-        let events = Locked<[ComfyEvent]>([])
+        var seen: [ComfyEvent] = []
         let result = try await comfy.run(try workflow(uploaded.inputPath).setting("filename_prefix", to: "noodleladle_it_\(UUID().uuidString.prefix(8))", on: "3")) { e in
-            events.withLock { $0.append(e) }
+            seen.append(e)
         }
         XCTAssertTrue(result.succeeded, "\(result)")
-        let seen = events.withLock { $0 }
         if env["COMFYUI_EXPECT_SOCKET"] == "1" {
             XCTAssertTrue(seen.contains { if case .executed(_, "3", _) = $0 { return true } else { return false } }, "\(seen)")
             XCTAssertTrue(seen.contains { if case .executionSuccess = $0 { return true } else { return false } }, "\(seen)")

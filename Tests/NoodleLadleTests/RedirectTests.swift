@@ -21,7 +21,7 @@ final class RedirectTests: XCTestCase {
     }
 
     private func echoed(_ path: String) async throws -> [String: JSONValue] {
-        let c = ComfyUIClient(
+        let c = try ComfyUIClient(
             baseURL: URL(string: try server() + path)!,
             headers: ["Authorization": "Bearer t", "X-Api-Key": "k", "Cookie": "c=1", "X-Trace": "1"])
         return try await c.systemStats().raw

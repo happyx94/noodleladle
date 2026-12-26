@@ -70,3 +70,19 @@ public struct UnexpectedResponse: Error, Sendable, CustomStringConvertible {
 
     public var description: String { message }
 }
+
+/// The base URL passed to ``ComfyUIClient/init(baseURL:headers:clientID:session:)`` can't be used.
+public struct InvalidBaseURL: Error, Sendable, CustomStringConvertible {
+    public var url: URL
+    public var reason: String
+
+    public var description: String { "invalid ComfyUI base URL \(url.absoluteString): \(reason)" }
+}
+
+extension ComfyHTTPError: LocalizedError { public var errorDescription: String? { description } }
+extension PromptRejected: LocalizedError { public var errorDescription: String? { description } }
+extension ExecutionFailed: LocalizedError { public var errorDescription: String? { description } }
+extension ExecutionInterrupted: LocalizedError { public var errorDescription: String? { description } }
+extension PromptLost: LocalizedError { public var errorDescription: String? { description } }
+extension UnexpectedResponse: LocalizedError { public var errorDescription: String? { description } }
+extension InvalidBaseURL: LocalizedError { public var errorDescription: String? { description } }

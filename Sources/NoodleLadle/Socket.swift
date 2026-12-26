@@ -93,7 +93,7 @@ final class SocketRunner: Sendable {
         switch stale {
         case nil: return false
         case true?:
-            fail(UnexpectedResponse(message: "websocket ping got no answer"))
+            fail(URLError(.timedOut))
             return false
         case false?:
             task.sendPing { [self] error in

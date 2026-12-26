@@ -108,11 +108,14 @@ actor EventQueue {
     private var head = 0
     private var finished = false
     private var waiter: (id: Int, continuation: CheckedContinuation<Next, Never>)?
+    private var timer: Task<Void, Never>?
     private var nextID = 0
 
     func push(_ e: ComfyEvent) {
         if let w = waiter {
             waiter = nil
+            timer?.cancel()
+            timer = nil
             w.continuation.resume(returning: .event(e))
         } else {
             buffer.append(e)
@@ -143,7 +146,7 @@ actor EventQueue {
         let id = nextID
         return await withCheckedContinuation { c in
             waiter = (id, c)
-            Task { [weak self] in
+            timer = Task { [weak self] in
                 try? await Task.sleep(for: timeout)
                 await self?.expire(id)
             }
@@ -155,6 +158,8 @@ actor EventQueue {
     }
 
     private func wake(_ value: Next) {
+        timer?.cancel()
+        timer = nil
         if let w = waiter {
             waiter = nil
             w.continuation.resume(returning: value)

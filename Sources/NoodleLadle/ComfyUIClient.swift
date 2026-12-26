@@ -36,15 +36,18 @@ public final class ComfyUIClient: Sendable {
     ///   - session: session to use. By default the client makes its own with a
     ///     ``CredentialStrippingRedirectDelegate`` that drops `headers` on cross-origin redirects. A session you pass
     ///     is used as is.
+    /// - Throws: ``InvalidBaseURL`` if `baseURL` isn't a plain `http` or `https` URL.
     public init(
         baseURL: URL, headers: [String: String] = [:], clientID: String = UUID().uuidString.lowercased(),
         session: URLSession? = nil
-    ) {
+    ) throws {
         let c = URLComponents(url: baseURL, resolvingAgainstBaseURL: true)
-        precondition(
-            ["http", "https"].contains(c?.scheme?.lowercased() ?? "") && c?.host?.isEmpty == false,
-            "not an http or https URL: \(baseURL)")
-        precondition(c?.query == nil && c?.fragment == nil, "base URL must not have a query or fragment")
+        guard ["http", "https"].contains(c?.scheme?.lowercased() ?? ""), c?.host?.isEmpty == false else {
+            throw InvalidBaseURL(url: baseURL, reason: "not an http or https URL")
+        }
+        guard c?.query == nil, c?.fragment == nil else {
+            throw InvalidBaseURL(url: baseURL, reason: "must not have a query or fragment")
+        }
         self.baseURL = baseURL
         self.headers = headers
         self.clientID = clientID
@@ -53,7 +56,8 @@ public final class ComfyUIClient: Sendable {
             ownsSession = false
         } else {
             let delegate = CredentialStrippingRedirectDelegate(sensitiveHeaders: Array(headers.keys))
-            self.session = URLSession(configuration: .default, delegate: delegate, delegateQueue: nil)
+            // Ephemeral: no shared URL cache or cookie jar, so a re-uploaded file never comes back stale from /view.
+            self.session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
             ownsSession = true
         }
     }
@@ -90,7 +94,7 @@ public final class ComfyUIClient: Sendable {
         if front { body["front"] = true }
         if let extraData { body["extra_data"] = .object(extraData) }
         if let targets { body["partial_execution_targets"] = .array(targets.map(JSONValue.string)) }
-        let data = try await exchange(post(["prompt"], .object(body)), onError: Self.promptError)
+        let data = try await exchange(try post(["prompt"], .object(body)), onError: Self.promptError)
         guard let o = try Self.parse(data)?.objectValue else { throw UnexpectedResponse(message: "unexpected /prompt response") }
         guard let id = o["prompt_id"].str else { throw UnexpectedResponse(message: "/prompt response has no prompt_id") }
         return QueuedPrompt(promptID: id, number: o["number"]?.doubleValue ?? 0, nodeErrors: o["node_errors"].obj ?? [:])
@@ -104,18 +108,18 @@ public final class ComfyUIClient: Sendable {
 
     /// Remove pending prompts from the queue. Running prompts are not touched; see ``interrupt(promptID:)``.
     public func deleteFromQueue(_ promptIDs: [String]) async throws {
-        _ = try await exchange(post(["queue"], ["delete": .array(promptIDs.map(JSONValue.string))]))
+        _ = try await exchange(try post(["queue"], ["delete": .array(promptIDs.map(JSONValue.string))]))
     }
 
     /// Remove every pending prompt.
     public func clearQueue() async throws {
-        _ = try await exchange(post(["queue"], ["clear": true]))
+        _ = try await exchange(try post(["queue"], ["clear": true]))
     }
 
     /// Stop the running prompt. With `promptID`, only stops it if that prompt is the one running (supported by
     /// recent servers; older ones stop whatever runs).
     public func interrupt(promptID: String? = nil) async throws {
-        _ = try await exchange(post(["interrupt"], .object(promptID.map { ["prompt_id": .string($0)] } ?? [:])))
+        _ = try await exchange(try post(["interrupt"], .object(promptID.map { ["prompt_id": .string($0)] } ?? [:])))
     }
 
     // MARK: History and outputs
@@ -133,11 +137,11 @@ public final class ComfyUIClient: Sendable {
     }
 
     public func deleteHistory(_ promptIDs: [String]) async throws {
-        _ = try await exchange(post(["history"], ["delete": .array(promptIDs.map(JSONValue.string))]))
+        _ = try await exchange(try post(["history"], ["delete": .array(promptIDs.map(JSONValue.string))]))
     }
 
     public func clearHistory() async throws {
-        _ = try await exchange(post(["history"], ["clear": true]))
+        _ = try await exchange(try post(["history"], ["clear": true]))
     }
 
     /// Download a file into memory. Use ``download(_:to:)`` for large files such as videos.
@@ -231,7 +235,7 @@ public final class ComfyUIClient: Sendable {
 
     /// Ask the server to unload models and/or free cached memory once it's idle.
     public func free(unloadModels: Bool = true, freeMemory: Bool = true) async throws {
-        _ = try await exchange(post(["free"], ["unload_models": .bool(unloadModels), "free_memory": .bool(freeMemory)]))
+        _ = try await exchange(try post(["free"], ["unload_models": .bool(unloadModels), "free_memory": .bool(freeMemory)]))
     }
 
     // MARK: Websocket
@@ -275,19 +279,21 @@ public final class ComfyUIClient: Sendable {
     /// `/history` every `pollInterval` instead. It also checks history now and then while following the socket, so
     /// a silent socket can't stall it.
     ///
-    /// If the call ends early (cancelled, `onEvent` threw, network error) the prompt is removed from the queue or
-    /// interrupted on the server, best effort.
+    /// If the call ends early (cancelled, `onEvent` threw, network error) the prompt is removed from the queue, or
+    /// interrupted if it's already running, best effort. That cleanup can delay the throw by a few seconds. Single
+    /// failed history or queue checks (a timeout, a 5xx from a proxy) are retried before the run gives up.
     ///
     /// - Parameters:
     ///   - promptID: id for the prompt; a new lowercase UUID by default.
     ///   - onEvent: called for websocket events that belong to this prompt, plus queue status and progress text
-    ///     that carry no prompt id.
+    ///     that carry no prompt id. It runs on the caller's actor, so a main-actor caller can update UI from it.
     /// - Throws: ``PromptRejected``, ``ExecutionFailed``, ``ExecutionInterrupted``, ``PromptLost``, or
     ///   `CancellationError`.
     public func run(
         _ workflow: Workflow, promptID: String = UUID().uuidString.lowercased(), front: Bool = false,
         extraData: [String: JSONValue]? = nil, pollInterval: Duration = .seconds(1),
-        onEvent: @Sendable (ComfyEvent) async throws -> Void = { _ in }
+        isolation: isolated (any Actor)? = #isolation,
+        onEvent: (ComfyEvent) async throws -> Void = { _ in }
     ) async throws -> HistoryEntry {
         let queue = EventQueue()
         let socketID = UUID().uuidString.lowercased()
@@ -303,17 +309,21 @@ public final class ComfyUIClient: Sendable {
             var early: [ComfyEvent] = []
             let connected = await awaitRegistered(queue, &early)
             if !connected { pump.cancel() }
+            try Task.checkCancellation()
             do {
                 // The socket's id has to go out with the prompt so its events reach that socket.
                 _ = try await queuePrompt(workflow, promptID, front, extraData, nil, socketClientID: socketID)
                 for e in early { try await onEvent(e) }
-                if connected { try await followSocket(queue, promptID, pollInterval, onEvent) }
+                if connected { try await followSocket(queue, promptID, pollInterval, isolation: isolation, onEvent) }
                 pump.cancel()
                 return try await awaitHistory(promptID, pollInterval)
             } catch {
                 let finished = error is ExecutionFailed || error is ExecutionInterrupted || error is PromptRejected
                     || error is PromptLost
-                if !finished { await cleanUp(promptID) }
+                if finished { throw error }
+                await cleanUp(promptID)
+                // Cancelled requests surface as URLError(.cancelled) on some platforms; report the cancellation.
+                if Task.isCancelled { throw CancellationError() }
                 throw error
             }
         } onCancel: {
@@ -341,9 +351,11 @@ public final class ComfyUIClient: Sendable {
     /// Returns when the prompt finished, when history shows it done, or when the socket ended without saying (the
     /// caller then polls).
     private func followSocket(
-        _ queue: EventQueue, _ id: String, _ pollInterval: Duration, _ onEvent: @Sendable (ComfyEvent) async throws -> Void
+        _ queue: EventQueue, _ id: String, _ pollInterval: Duration, isolation: isolated (any Actor)?,
+        _ onEvent: (ComfyEvent) async throws -> Void
     ) async throws {
         let check = max(Self.socketHistoryCheck, pollInterval)
+        var missing = 0
         while true {
             let next = await queue.next(timeout: check)
             try Task.checkCancellation()
@@ -351,8 +363,19 @@ public final class ComfyUIClient: Sendable {
             case .ended:
                 return
             case .timedOut:
-                // Quiet for a while: make sure the prompt didn't finish without us hearing.
-                if let h = try await history(promptID: id), h.completed || h.statusText != nil { return }
+                // Quiet for a while: make sure the prompt didn't finish without us hearing, or vanish from the queue
+                // (a cleared queue sends no event for it).
+                if let h = try await retrying({ try await self.history(promptID: id) }) {
+                    if h.completed || h.statusText != nil { return }
+                    missing = 0
+                } else if try await isQueued(id) {
+                    missing = 0
+                } else {
+                    missing += 1
+                    if missing >= 2, try await retrying({ try await self.history(promptID: id) }) == nil {
+                        throw PromptLost(promptID: id)
+                    }
+                }
             case .event(let e):
                 if case .connected = e { continue }
                 if let pid = e.promptID, pid != id { continue }
@@ -376,7 +399,7 @@ public final class ComfyUIClient: Sendable {
         var missing = 0
         var polls = 0
         while true {
-            let h = try await history(promptID: id)
+            let h = try await retrying { try await self.history(promptID: id) }
             if let h, h.completed || h.statusText != nil {
                 if h.statusText == "error" { throw Self.failure(id, h) }
                 return h
@@ -385,10 +408,10 @@ public final class ComfyUIClient: Sendable {
             if h == nil {
                 polls += 1
                 if polls % 5 == 0 {
-                    let q = try await queue()
-                    let known = (q.running + q.pending).contains { $0.promptID == id }
-                    missing = known ? 0 : missing + 1
-                    if missing >= 3, try await history(promptID: id) == nil { throw PromptLost(promptID: id) }
+                    missing = try await isQueued(id) ? 0 : missing + 1
+                    if missing >= 3, try await retrying({ try await self.history(promptID: id) }) == nil {
+                        throw PromptLost(promptID: id)
+                    }
                 }
             }
             try await Task.sleep(for: wait)
@@ -396,12 +419,40 @@ public final class ComfyUIClient: Sendable {
         }
     }
 
-    /// Best effort: take the prompt off the queue, or stop it if it's running. Runs outside the caller's task so a
-    /// cancelled caller still gets it done.
+    private func isQueued(_ id: String) async throws -> Bool {
+        let q = try await retrying { try await self.queue() }
+        return (q.running + q.pending).contains { $0.promptID == id }
+    }
+
+    /// Retries transport errors and 5xx answers a few times, so one bad response doesn't end a long run.
+    private func retrying<T>(_ call: @Sendable () async throws -> T) async throws -> T {
+        var wait = Duration.milliseconds(500)
+        for _ in 0..<Self.transientRetries {
+            do {
+                return try await call()
+            } catch let e as URLError where e.code != .cancelled {
+            } catch let e as ComfyHTTPError where e.statusCode >= 500 {}
+            try await Task.sleep(for: wait)
+            wait *= 2
+        }
+        return try await call()
+    }
+
+    /// Best effort: take the prompt off the queue, and interrupt it only if it's the one running. Older servers
+    /// ignore `prompt_id` on `/interrupt` and stop whatever runs, so a blind interrupt could hit someone else's job.
+    /// Runs outside the caller's task so a cancelled caller still gets it done.
     private func cleanUp(_ id: String) async {
         await Task {
-            _ = try? await self.exchange(self.post(["queue"], ["delete": [.string(id)]], timeout: Self.cleanupTimeout))
-            _ = try? await self.exchange(self.post(["interrupt"], ["prompt_id": .string(id)], timeout: Self.cleanupTimeout))
+            let t = Self.cleanupTimeout
+            if let delete = try? self.post(["queue"], ["delete": [.string(id)]], timeout: t) {
+                _ = try? await self.exchange(delete)
+            }
+            guard let data = try? await self.exchange(self.request(self.url(["queue"]), timeout: t)),
+                let o = (try? JSONValue.parse(data))?.objectValue,
+                QueueItem.list(o["queue_running"].arr).contains(where: { $0.promptID == id }),
+                let interrupt = try? self.post(["interrupt"], ["prompt_id": .string(id)], timeout: t)
+            else { return }
+            _ = try? await self.exchange(interrupt)
         }.value
     }
 
@@ -420,6 +471,7 @@ public final class ComfyUIClient: Sendable {
     static let socketHistoryCheck = Duration.seconds(10)
     static let pingInterval = Duration.seconds(20)
     static let maxErrorBody = 4000
+    static let transientRetries = 3
 
     func url(_ segments: [String], _ query: KeyValuePairs<String, String?> = [:]) -> URL {
         var c = URLComponents(url: baseURL, resolvingAgainstBaseURL: true)!
@@ -435,7 +487,9 @@ public final class ComfyUIClient: Sendable {
     private static let unreserved = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
 
     static func encodeSegment(_ s: String) -> String {
-        s.addingPercentEncoding(withAllowedCharacters: unreserved) ?? s
+        // "." and ".." would be read as dot segments and climb out of a proxy prefix.
+        if s == "." || s == ".." { return String(repeating: "%2E", count: s.count) }
+        return s.addingPercentEncoding(withAllowedCharacters: unreserved) ?? s
     }
 
     static func encodeQuery(_ s: String) -> String {
@@ -454,10 +508,10 @@ public final class ComfyUIClient: Sendable {
         request(url(segments, query))
     }
 
-    private func post(_ segments: [String], _ json: JSONValue, timeout: TimeInterval? = nil) -> URLRequest {
+    private func post(_ segments: [String], _ json: JSONValue, timeout: TimeInterval? = nil) throws -> URLRequest {
         var r = request(url(segments), method: "POST", timeout: timeout)
         r.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        r.httpBody = try? json.jsonData()
+        r.httpBody = try json.jsonData()
         return r
     }
 

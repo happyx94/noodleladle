@@ -10,23 +10,30 @@ import XCTest
 final class ClientTests: XCTestCase {
     let base = URL(string: "http://comfy.test/prefix/")!
 
-    func client(_ handler: @escaping StubProtocol.Handler, headers: [String: String] = [:]) -> ComfyUIClient {
+    func client(_ handler: @escaping StubProtocol.Handler, headers: [String: String] = [:]) throws -> ComfyUIClient {
         StubProtocol.reset(handler)
-        return ComfyUIClient(baseURL: base, headers: headers, session: StubProtocol.session())
+        return try ComfyUIClient(baseURL: base, headers: headers, session: StubProtocol.session())
     }
 
-    func testURLsKeepPrefixAndEncode() {
-        let c = ComfyUIClient(baseURL: base, session: StubProtocol.session())
+    func testURLsKeepPrefixAndEncode() throws {
+        let c = try ComfyUIClient(baseURL: base, session: StubProtocol.session())
         let u = c.viewURL(FileRef(filename: "a b+c&d.png", subfolder: "x/y", type: "temp"))
         XCTAssertEqual(u.absoluteString, "http://comfy.test/prefix/view?filename=a%20b%2Bc%26d.png&subfolder=x%2Fy&type=temp")
         XCTAssertEqual(c.url(["history", "a/b"]).absoluteString, "http://comfy.test/prefix/history/a%2Fb")
         XCTAssertEqual(c.socketURL("id1").absoluteString, "ws://comfy.test/prefix/ws?clientId=id1")
-        let tls = ComfyUIClient(baseURL: URL(string: "https://h.test")!, session: StubProtocol.session())
+        XCTAssertEqual(c.url(["models", ".."]).absoluteString, "http://comfy.test/prefix/models/%2E%2E")
+        let tls = try ComfyUIClient(baseURL: URL(string: "https://h.test")!, session: StubProtocol.session())
         XCTAssertEqual(tls.socketURL("i").absoluteString, "wss://h.test/ws?clientId=i")
     }
 
+    func testRejectsBadBaseURLs() {
+        for bad in ["ftp://h.test", "http://h.test/?a=1", "http://h.test/#x", "file:///tmp"] {
+            XCTAssertThrowsError(try ComfyUIClient(baseURL: URL(string: bad)!), bad) { XCTAssertTrue($0 is InvalidBaseURL) }
+        }
+    }
+
     func testQueuePromptSendsClientIDAndHeaders() async throws {
-        let c = client({ _ in (200, json(#"{"prompt_id": "p1", "number": 3, "node_errors": {}}"#)) }, headers: ["X-Token": "t"])
+        let c = try client({ _ in (200, json(#"{"prompt_id": "p1", "number": 3, "node_errors": {}}"#)) }, headers: ["X-Token": "t"])
         let w = try Workflow(json: #"{"1": {"class_type": "SaveImage", "inputs": {}}}"#)
         let q = try await c.queuePrompt(w, promptID: "p1", front: true, extraData: ["k": 1])
         XCTAssertEqual(q.promptID, "p1")
@@ -44,7 +51,7 @@ final class ClientTests: XCTestCase {
     }
 
     func testRejectedPrompt() async throws {
-        let c = client { _ in
+        let c = try client { _ in
             (400, json(#"{"error": {"type": "prompt_outputs_failed_validation", "message": "Prompt outputs failed validation", "details": ""}, "node_errors": {"1": {"errors": []}}}"#))
         }
         let w = try Workflow(json: #"{"1": {"class_type": "SaveImage", "inputs": {}}}"#)
@@ -60,7 +67,7 @@ final class ClientTests: XCTestCase {
     }
 
     func testHTTPErrorMessage() async throws {
-        let c = client { _ in (500, json(#"{"error": "boom"}"#)) }
+        let c = try client { _ in (500, json(#"{"error": "boom"}"#)) }
         do {
             _ = try await c.queue()
             XCTFail("expected error")
@@ -71,7 +78,7 @@ final class ClientTests: XCTestCase {
     }
 
     func testQueueAndHistoryParsing() async throws {
-        let c = client { r in
+        let c = try client { r in
             switch path(r) {
             case "/prefix/queue": return (200, json(#"{"queue_running": [[1, "a", {}, {}, []]], "queue_pending": [[2, "b"], ["bad"]]}"#))
             case "/prefix/history/zz": return (200, json("{}"))
@@ -86,7 +93,7 @@ final class ClientTests: XCTestCase {
     }
 
     func testUploadImageIsMultipart() async throws {
-        let c = client { _ in (200, json(#"{"name": "cat (1).png", "subfolder": "", "type": "input"}"#)) }
+        let c = try client { _ in (200, json(#"{"name": "cat (1).png", "subfolder": "", "type": "input"}"#)) }
         let ref = try await c.uploadImage(Data([1, 2, 3]), filename: "cat.png", overwrite: true)
         XCTAssertEqual(ref, FileRef(filename: "cat (1).png", type: "input"))
         let r = try XCTUnwrap(StubProtocol.requests.last)
@@ -105,7 +112,7 @@ final class ClientTests: XCTestCase {
             // test covers download on Linux against a real server.
             throw XCTSkip("download through URLProtocol needs Darwin")
         #endif
-        let c = client { _ in (200, Data(repeating: 7, count: 1000)) }
+        let c = try client { _ in (200, Data(repeating: 7, count: 1000)) }
         let dest = FileManager.default.temporaryDirectory.appendingPathComponent("noodleladle-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dest) }
         let n = try await c.download(FileRef(filename: "v.mp4"), to: dest)
@@ -117,7 +124,7 @@ final class ClientTests: XCTestCase {
 
     func testRunPollsHistoryWhenSocketFails() async throws {
         let calls = Locked(0)
-        let c = client { r in
+        let c = try client { r in
             switch path(r) {
             case "/prefix/prompt": return (200, json(#"{"prompt_id": "p1", "number": 1}"#))
             case "/prefix/history/p1":
@@ -138,7 +145,7 @@ final class ClientTests: XCTestCase {
     }
 
     func testRunReportsFailureFromHistory() async throws {
-        let c = client { r in
+        let c = try client { r in
             switch path(r) {
             case "/prefix/prompt": return (200, json(#"{"prompt_id": "p1", "number": 1}"#))
             case "/prefix/history/p1":
@@ -159,7 +166,7 @@ final class ClientTests: XCTestCase {
     }
 
     func testRunNoticesLostPrompt() async throws {
-        let c = client { r in
+        let c = try client { r in
             switch path(r) {
             case "/prefix/prompt": return (200, json(#"{"prompt_id": "p1", "number": 1}"#))
             case "/prefix/history/p1": return (200, json("{}"))
@@ -177,7 +184,7 @@ final class ClientTests: XCTestCase {
     }
 
     func testCancelledRunCleansUp() async throws {
-        let c = client { r in
+        let c = try client { r in
             switch path(r) {
             case "/prefix/prompt": return (200, json(#"{"prompt_id": "p1", "number": 1}"#))
             case "/prefix/history/p1": return (200, json("{}"))
@@ -203,8 +210,52 @@ final class ClientTests: XCTestCase {
         XCTAssertEqual(try interrupt.map { try JSONValue.parse($0.body) }, ["prompt_id": "p1"], "\(paths)")
     }
 
+    func testRunRetriesTransientErrors() async throws {
+        let calls = Locked(0)
+        let c = try client { r in
+            switch path(r) {
+            case "/prefix/prompt": return (200, json(#"{"prompt_id": "p1", "number": 1}"#))
+            case "/prefix/history/p1":
+                let n = calls.withLock { n -> Int in
+                    n += 1
+                    return n
+                }
+                if n == 1 { return (502, Data("bad gateway".utf8)) }
+                return (200, json(#"{"p1": {"outputs": {}, "status": {"status_str": "success", "completed": true}}}"#))
+            default: return (404, Data())
+            }
+        }
+        let w = try Workflow(json: #"{"1": {"class_type": "SaveImage", "inputs": {}}}"#)
+        let h = try await c.run(w, promptID: "p1", pollInterval: .milliseconds(10))
+        XCTAssertTrue(h.succeeded)
+        XCTAssertFalse(StubProtocol.requests.contains { path($0) == "/prefix/interrupt" })
+    }
+
+    func testCleanupLeavesOtherRunningPromptsAlone() async throws {
+        let c = try client { r in
+            switch path(r) {
+            case "/prefix/prompt": return (200, json(#"{"prompt_id": "p1", "number": 1}"#))
+            case "/prefix/history/p1": return (200, json("{}"))
+            case "/prefix/queue": return (200, json(#"{"queue_running": [[1, "someone-else"]], "queue_pending": [[2, "p1"]]}"#))
+            default: return (200, Data())
+            }
+        }
+        let w = try Workflow(json: #"{"1": {"class_type": "SaveImage", "inputs": {}}}"#)
+        let task = Task { try await c.run(w, promptID: "p1", pollInterval: .milliseconds(50)) }
+        for _ in 0..<200 where !StubProtocol.requests.contains(where: { path($0) == "/prefix/history/p1" }) {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        task.cancel()
+        do {
+            _ = try await task.value
+            XCTFail("expected cancellation")
+        } catch is CancellationError {}
+        XCTAssertTrue(StubProtocol.requests.contains { path($0) == "/prefix/queue" && $0.method == "POST" })
+        XCTAssertFalse(StubProtocol.requests.contains { path($0) == "/prefix/interrupt" }, "must not interrupt another prompt")
+    }
+
     func testRunRejectedPromptIsNotCleanedUp() async throws {
-        let c = client { r in
+        let c = try client { r in
             path(r) == "/prefix/prompt" ? (400, json(#"{"error": {"type": "invalid_prompt", "message": "nope"}, "node_errors": {}}"#)) : (200, Data())
         }
         let w = try Workflow(json: #"{"1": {"class_type": "SaveImage", "inputs": {}}}"#)

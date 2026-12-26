@@ -20,7 +20,7 @@ Export the workflow from ComfyUI with **Workflow > Export (API)**. The regular s
 ```swift
 import NoodleLadle
 
-let comfy = ComfyUIClient(baseURL: URL(string: "http://127.0.0.1:8188")!)
+let comfy = try ComfyUIClient(baseURL: URL(string: "http://127.0.0.1:8188")!)
 
 let workflow = try Workflow(json: Data(contentsOf: URL(fileURLWithPath: "workflow_api.json")))
     .setting("text", to: "a lighthouse at dusk, oil painting", on: "6")
@@ -87,7 +87,7 @@ Responses that vary a lot between servers and custom nodes (`objectInfo`, histor
 ComfyUI has no auth of its own. If yours sits behind a reverse proxy that needs a header, pass it:
 
 ```swift
-let comfy = ComfyUIClient(
+let comfy = try ComfyUIClient(
     baseURL: URL(string: "https://example.com/comfy")!,
     headers: ["Authorization": "Bearer \(token)"])
 ```
