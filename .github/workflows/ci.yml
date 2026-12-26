@@ -85,7 +85,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        swift: ["6.0", "6.4"]
+        include:
+          # Foundation's websocket on Linux comes from the image's libcurl: the 6.0 image's is too old, the 6.4
+          # image's works.
+          - swift: "6.0"
+            socket: "0"
+          - swift: "6.4"
+            socket: "1"
     env:
       COMFYUI_REF: v0.50.0
     steps:
@@ -116,17 +122,10 @@ jobs:
             sleep 1
           done
           cat ../comfyui.log; exit 1
-      - name: Does this image's libcurl do websockets?
-        id: curl
-        run: |
-          # Foundation's URLSessionWebSocketTask on Linux needs libcurl 8.11 or newer (websockets on by default).
-          v=$(docker run --rm swift:${{ matrix.swift }} sh -c "dpkg-query -W -f='\${Version}\n' 'libcurl4*' 2>/dev/null | head -n1")
-          echo "libcurl $v"
-          if printf '8.11\n%s\n' "${v%%-*}" | sort -V -C; then echo "socket=1" >> "$GITHUB_OUTPUT"; else echo "socket=0" >> "$GITHUB_OUTPUT"; fi
       - name: Integration tests
         run: |
           docker run --rm --network host -v "$PWD:/w" -w /w \
-            -e COMFYUI_URL=http://127.0.0.1:8188 -e COMFYUI_REQUIRED=1 -e COMFYUI_EXPECT_SOCKET=${{ steps.curl.outputs.socket }} \
+            -e COMFYUI_URL=http://127.0.0.1:8188 -e COMFYUI_REQUIRED=1 -e COMFYUI_EXPECT_SOCKET=${{ matrix.socket }} \
             swift:${{ matrix.swift }} swift test --filter IntegrationTests 2>&1 | tee it.log
           test ${PIPESTATUS[0]} -eq 0
       - name: Check the tests ran
@@ -134,7 +133,7 @@ jobs:
           grep -q "IntegrationTests.testUploadRunAndDownload' passed" it.log
           grep -q "IntegrationTests.testBadWorkflowIsRejected' passed" it.log
           # The websocket stream test only runs where libcurl supports websockets.
-          if [ "${{ steps.curl.outputs.socket }}" = "1" ]; then grep -q "IntegrationTests.testEventsStream' passed" it.log; fi
+          if [ "${{ matrix.socket }}" = "1" ]; then grep -q "IntegrationTests.testEventsStream' passed" it.log; fi
       - name: Server log
         if: always()
         run: tail -n 200 comfyui.log || true

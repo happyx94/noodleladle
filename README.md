@@ -96,12 +96,12 @@ The headers go on every request, including the websocket upgrade. A path prefix 
 
 ## Linux
 
-Everything works on Linux except the websocket, which depends on the system libcurl. Foundation on Linux uses libcurl for `URLSessionWebSocketTask`, and only curl 8.11 or newer turns WebSocket support on by default. On older distributions (Ubuntu 24.04 included) `events()` throws `URLError(.unsupportedURL)` and `run` falls back to polling history, so it still returns the result, just without live progress or previews.
+Everything works on Linux. The websocket depends on the system libcurl, which Foundation uses for `URLSessionWebSocketTask`, and curl only turned WebSocket support on by default in 8.11. In CI the `swift:6.4` image gets live events and the older `swift:6.0` image doesn't. Where it's missing, `events()` throws `URLError(.unsupportedURL)` and `run` falls back to polling history, so it still returns the result, just without live progress or previews.
 
 ## Compatibility
 
 - Swift 6.0 or newer. macOS 13, iOS 16, tvOS 16, watchOS 9, visionOS 1, Linux.
-- Tested in CI against ComfyUI v0.50.0 running on CPU, on Linux and macOS: upload, run, websocket events (macOS), download and a rejected prompt.
+- Tested in CI against ComfyUI v0.50.0 running on CPU, on Linux (Swift 6.0 and 6.4) and macOS: upload, run, websocket events, download and a rejected prompt.
 
 ## License
 

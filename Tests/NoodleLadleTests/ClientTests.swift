@@ -195,7 +195,8 @@ final class ClientTests: XCTestCase {
         let w = try Workflow(json: #"{"1": {"class_type": "SaveImage", "inputs": {}}}"#)
         let task = Task { try await c.run(w, promptID: "p1", pollInterval: .milliseconds(50)) }
         // Wait until the prompt is queued and polling has started.
-        for _ in 0..<200 where !StubProtocol.requests.contains(where: { path($0) == "/prefix/history/p1" }) {
+        // Where the websocket can't fail fast, run waits up to the 10s connect timeout before queueing.
+        for _ in 0..<800 where !StubProtocol.requests.contains(where: { path($0) == "/prefix/history/p1" }) {
             try await Task.sleep(for: .milliseconds(25))
         }
         task.cancel()
@@ -242,7 +243,8 @@ final class ClientTests: XCTestCase {
         }
         let w = try Workflow(json: #"{"1": {"class_type": "SaveImage", "inputs": {}}}"#)
         let task = Task { try await c.run(w, promptID: "p1", pollInterval: .milliseconds(50)) }
-        for _ in 0..<200 where !StubProtocol.requests.contains(where: { path($0) == "/prefix/history/p1" }) {
+        // Where the websocket can't fail fast, run waits up to the 10s connect timeout before queueing.
+        for _ in 0..<800 where !StubProtocol.requests.contains(where: { path($0) == "/prefix/history/p1" }) {
             try await Task.sleep(for: .milliseconds(25))
         }
         task.cancel()
