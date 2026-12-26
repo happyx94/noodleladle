@@ -1,0 +1,541 @@
+import Foundation
+
+#if canImport(FoundationNetworking)
+    import FoundationNetworking
+#endif
+
+/// Client for one ComfyUI server.
+///
+/// ```swift
+/// let comfy = ComfyUIClient(baseURL: URL(string: "http://127.0.0.1:8188")!)
+/// let workflow = try Workflow(json: Data(contentsOf: workflowFile))
+///     .setting("text", to: "a lighthouse at dusk", on: "6")
+/// let result = try await comfy.run(workflow) { event in print(event) }
+/// for out in result.files("images") {
+///     try await comfy.view(out.file).write(to: URL(fileURLWithPath: out.file.filename))
+/// }
+/// ```
+///
+/// The client is `Sendable` and every call is `async`. Cancelling the calling task cancels the request.
+public final class ComfyUIClient: Sendable {
+    /// Server root, for example `http://127.0.0.1:8188`.
+    public let baseURL: URL
+    /// Websocket client id. Prompts queued by this client carry it, so the server sends their progress to this
+    /// client's ``events()`` socket.
+    public let clientID: String
+    /// Extra headers sent with every request, including the websocket upgrade.
+    public let headers: [String: String]
+    public let session: URLSession
+    private let ownsSession: Bool
+
+    /// - Parameters:
+    ///   - baseURL: server root. A path prefix such as `https://example.com/comfy` works for servers behind a
+    ///     reverse proxy. It must be `http` or `https`, without a query or fragment.
+    ///   - headers: headers your proxy needs, such as `Authorization`. Sent with every request.
+    ///   - clientID: websocket client id; a new lowercase UUID by default.
+    ///   - session: session to use. By default the client makes its own with a
+    ///     ``CredentialStrippingRedirectDelegate`` that drops `headers` on cross-origin redirects. A session you pass
+    ///     is used as is.
+    public init(
+        baseURL: URL, headers: [String: String] = [:], clientID: String = UUID().uuidString.lowercased(),
+        session: URLSession? = nil
+    ) {
+        let c = URLComponents(url: baseURL, resolvingAgainstBaseURL: true)
+        precondition(
+            ["http", "https"].contains(c?.scheme?.lowercased() ?? "") && c?.host?.isEmpty == false,
+            "not an http or https URL: \(baseURL)")
+        precondition(c?.query == nil && c?.fragment == nil, "base URL must not have a query or fragment")
+        self.baseURL = baseURL
+        self.headers = headers
+        self.clientID = clientID
+        if let session {
+            self.session = session
+            ownsSession = false
+        } else {
+            let delegate = CredentialStrippingRedirectDelegate(sensitiveHeaders: Array(headers.keys))
+            self.session = URLSession(configuration: .default, delegate: delegate, delegateQueue: nil)
+            ownsSession = true
+        }
+    }
+
+    deinit {
+        if ownsSession { session.finishTasksAndInvalidate() }
+    }
+
+    // MARK: Prompts and queue
+
+    /// Queue a workflow. Returns as soon as the server accepted it; use ``run(_:promptID:front:extraData:pollInterval:onEvent:)``
+    /// to also wait for the result.
+    ///
+    /// - Parameters:
+    ///   - promptID: id to use instead of a server-made one. Recent servers require a lowercase UUID.
+    ///   - front: put it at the front of the queue.
+    ///   - extraData: extra fields for `extra_data`, for example `extra_pnginfo`.
+    ///   - partialExecutionTargets: only run these output nodes (supported by recent servers).
+    /// - Throws: ``PromptRejected`` if the server refused the workflow.
+    @discardableResult
+    public func queuePrompt(
+        _ workflow: Workflow, promptID: String? = nil, front: Bool = false, extraData: [String: JSONValue]? = nil,
+        partialExecutionTargets: [String]? = nil
+    ) async throws -> QueuedPrompt {
+        try await queuePrompt(workflow, promptID, front, extraData, partialExecutionTargets, socketClientID: clientID)
+    }
+
+    private func queuePrompt(
+        _ workflow: Workflow, _ promptID: String?, _ front: Bool, _ extraData: [String: JSONValue]?,
+        _ targets: [String]?, socketClientID: String
+    ) async throws -> QueuedPrompt {
+        var body: [String: JSONValue] = ["prompt": workflow.json, "client_id": .string(socketClientID)]
+        if let promptID { body["prompt_id"] = .string(promptID) }
+        if front { body["front"] = true }
+        if let extraData { body["extra_data"] = .object(extraData) }
+        if let targets { body["partial_execution_targets"] = .array(targets.map(JSONValue.string)) }
+        let data = try await exchange(post(["prompt"], .object(body)), onError: Self.promptError)
+        guard let o = try Self.parse(data)?.objectValue else { throw UnexpectedResponse(message: "unexpected /prompt response") }
+        guard let id = o["prompt_id"].str else { throw UnexpectedResponse(message: "/prompt response has no prompt_id") }
+        return QueuedPrompt(promptID: id, number: o["number"]?.doubleValue ?? 0, nodeErrors: o["node_errors"].obj ?? [:])
+    }
+
+    /// Running and pending items.
+    public func queue() async throws -> QueueState {
+        let o = try Self.parse(await exchange(get(["queue"])))?.objectValue ?? [:]
+        return QueueState(running: QueueItem.list(o["queue_running"].arr), pending: QueueItem.list(o["queue_pending"].arr))
+    }
+
+    /// Remove pending prompts from the queue. Running prompts are not touched; see ``interrupt(promptID:)``.
+    public func deleteFromQueue(_ promptIDs: [String]) async throws {
+        _ = try await exchange(post(["queue"], ["delete": .array(promptIDs.map(JSONValue.string))]))
+    }
+
+    /// Remove every pending prompt.
+    public func clearQueue() async throws {
+        _ = try await exchange(post(["queue"], ["clear": true]))
+    }
+
+    /// Stop the running prompt. With `promptID`, only stops it if that prompt is the one running (supported by
+    /// recent servers; older ones stop whatever runs).
+    public func interrupt(promptID: String? = nil) async throws {
+        _ = try await exchange(post(["interrupt"], .object(promptID.map { ["prompt_id": .string($0)] } ?? [:])))
+    }
+
+    // MARK: History and outputs
+
+    /// Recent history. `offset` skips that many of the newest entries.
+    public func history(maxItems: Int? = nil, offset: Int? = nil) async throws -> [HistoryEntry] {
+        let q = get(["history"], ["max_items": maxItems.map(String.init), "offset": offset.map(String.init)])
+        return HistoryEntry.list(try Self.parse(await exchange(q))?.objectValue ?? [:])
+    }
+
+    /// History for one prompt, or nil if the server has none (still queued, running, or unknown).
+    public func history(promptID: String) async throws -> HistoryEntry? {
+        guard let o = try Self.parse(await exchange(get(["history", promptID])))?.objectValue else { return nil }
+        return HistoryEntry.list(o).first { $0.promptID == promptID }
+    }
+
+    public func deleteHistory(_ promptIDs: [String]) async throws {
+        _ = try await exchange(post(["history"], ["delete": .array(promptIDs.map(JSONValue.string))]))
+    }
+
+    public func clearHistory() async throws {
+        _ = try await exchange(post(["history"], ["clear": true]))
+    }
+
+    /// Download a file into memory. Use ``download(_:to:)`` for large files such as videos.
+    public func view(_ file: FileRef) async throws -> Data {
+        try await exchange(request(viewURL(file)))
+    }
+
+    /// Download a file to `destination`, replacing it. Returns the number of bytes written.
+    @discardableResult
+    public func download(_ file: FileRef, to destination: URL) async throws -> Int64 {
+        try await session.download(request(viewURL(file)), to: destination).1
+    }
+
+    /// The `/view` URL for a file, for handing to an image loader. It doesn't carry ``headers``.
+    public func viewURL(_ file: FileRef) -> URL {
+        url(["view"], ["filename": file.filename, "subfolder": file.subfolder, "type": file.type])
+    }
+
+    // MARK: Uploads
+
+    /// Upload an image for a `LoadImage` node. Returns the name the server stored it under, which can differ from
+    /// `filename` when a file with that name exists and `overwrite` is false.
+    public func uploadImage(
+        _ data: Data, filename: String, subfolder: String = "", type: String = FileRef.input, overwrite: Bool = false
+    ) async throws -> FileRef {
+        var form = Multipart()
+        form.file("image", filename: filename, mimeType: Self.mimeType(filename), data: data)
+        form.field("type", type)
+        form.field("subfolder", subfolder)
+        form.field("overwrite", overwrite ? "true" : "false")
+        return try await uploaded(form, ["upload", "image"])
+    }
+
+    /// Upload a mask and apply it to the alpha channel of `original`, an image already on the server. If that image
+    /// doesn't exist the server still answers 200 but writes nothing.
+    public func uploadMask(
+        _ data: Data, filename: String, original: FileRef, subfolder: String = "", type: String = FileRef.input,
+        overwrite: Bool = false
+    ) async throws -> FileRef {
+        let ref: JSONValue = [
+            "filename": .string(original.filename), "subfolder": .string(original.subfolder), "type": .string(original.type),
+        ]
+        var form = Multipart()
+        form.file("image", filename: filename, mimeType: "image/png", data: data)
+        form.field("original_ref", ref.jsonString())
+        form.field("type", type)
+        form.field("subfolder", subfolder)
+        form.field("overwrite", overwrite ? "true" : "false")
+        return try await uploaded(form, ["upload", "mask"])
+    }
+
+    private func uploaded(_ form: Multipart, _ path: [String]) async throws -> FileRef {
+        var r = request(url(path), method: "POST")
+        r.setValue("multipart/form-data; boundary=\(form.boundary)", forHTTPHeaderField: "Content-Type")
+        r.httpBody = form.finish()
+        guard let ref = FileRef(try Self.parse(await exchange(r))?.objectValue) else {
+            throw UnexpectedResponse(message: "unexpected upload response")
+        }
+        return ref
+    }
+
+    // MARK: Server info
+
+    /// Every node class the server knows, with inputs and outputs. Large on servers with many custom nodes.
+    public func objectInfo() async throws -> [String: JSONValue] {
+        try Self.parse(await exchange(get(["object_info"])))?.objectValue ?? [:]
+    }
+
+    /// One node class, or nil if the server doesn't have it.
+    public func objectInfo(nodeClass: String) async throws -> JSONValue? {
+        try Self.parse(await exchange(get(["object_info", nodeClass])))?[nodeClass]
+    }
+
+    public func systemStats() async throws -> SystemStats {
+        SystemStats(raw: try Self.parse(await exchange(get(["system_stats"])))?.objectValue ?? [:])
+    }
+
+    /// Model folder names, such as `checkpoints` and `loras`.
+    public func modelFolders() async throws -> [String] {
+        try Self.parse(await exchange(get(["models"]))).strings
+    }
+
+    /// Model file names in one folder.
+    public func models(in folder: String) async throws -> [String] {
+        try Self.parse(await exchange(get(["models", folder]))).strings
+    }
+
+    public func embeddings() async throws -> [String] {
+        try Self.parse(await exchange(get(["embeddings"]))).strings
+    }
+
+    /// Ask the server to unload models and/or free cached memory once it's idle.
+    public func free(unloadModels: Bool = true, freeMemory: Bool = true) async throws {
+        _ = try await exchange(post(["free"], ["unload_models": .bool(unloadModels), "free_memory": .bool(freeMemory)]))
+    }
+
+    // MARK: Websocket
+
+    /// Websocket events for this ``clientID``. The socket opens when iteration starts and closes when the stream is
+    /// dropped or the iterating task is cancelled. The stream ends normally if the server closes the socket and
+    /// throws if the connection breaks.
+    ///
+    /// The server keeps one socket per client id: a second socket with the same id silently replaces the first,
+    /// which then gets no more events. Iterate this once per client. ``run(_:promptID:front:extraData:pollInterval:onEvent:)``
+    /// uses its own client id, so it doesn't interfere.
+    ///
+    /// The server sends prompt events to the socket whose client id queued the prompt, so prompts queued with
+    /// ``queuePrompt(_:promptID:front:extraData:partialExecutionTargets:)`` on this client show up here.
+    public func events() -> AsyncThrowingStream<ComfyEvent, any Error> {
+        events(socketClientID: clientID)
+    }
+
+    func events(socketClientID: String) -> AsyncThrowingStream<ComfyEvent, any Error> {
+        let request = request(socketURL(socketClientID))
+        let session = session
+        return AsyncThrowingStream { continuation in
+            let runner = SocketRunner(
+                session: session, request: request, pingInterval: Self.pingInterval, continuation: continuation)
+            continuation.onTermination = { _ in runner.close() }
+            runner.start()
+        }
+    }
+
+    func socketURL(_ socketClientID: String) -> URL {
+        var c = URLComponents(url: url(["ws"], ["clientId": socketClientID]), resolvingAgainstBaseURL: true)!
+        c.scheme = c.scheme?.lowercased() == "https" ? "wss" : "ws"
+        return c.url!
+    }
+
+    // MARK: Run
+
+    /// Queue `workflow`, wait for it to finish and return its history entry.
+    ///
+    /// Progress comes from a websocket opened for this call only. If the socket can't connect or drops, this polls
+    /// `/history` every `pollInterval` instead. It also checks history now and then while following the socket, so
+    /// a silent socket can't stall it.
+    ///
+    /// If the call ends early (cancelled, `onEvent` threw, network error) the prompt is removed from the queue or
+    /// interrupted on the server, best effort.
+    ///
+    /// - Parameters:
+    ///   - promptID: id for the prompt; a new lowercase UUID by default.
+    ///   - onEvent: called for websocket events that belong to this prompt, plus queue status and progress text
+    ///     that carry no prompt id.
+    /// - Throws: ``PromptRejected``, ``ExecutionFailed``, ``ExecutionInterrupted``, ``PromptLost``, or
+    ///   `CancellationError`.
+    public func run(
+        _ workflow: Workflow, promptID: String = UUID().uuidString.lowercased(), front: Bool = false,
+        extraData: [String: JSONValue]? = nil, pollInterval: Duration = .seconds(1),
+        onEvent: @Sendable (ComfyEvent) async throws -> Void = { _ in }
+    ) async throws -> HistoryEntry {
+        let queue = EventQueue()
+        let socketID = UUID().uuidString.lowercased()
+        let stream = events(socketClientID: socketID)
+        // A socket that fails to connect or drops just ends the queue; the run then polls history.
+        let pump = Task {
+            do { for try await e in stream { await queue.push(e) } } catch {}
+            await queue.finish()
+        }
+        defer { pump.cancel() }
+
+        return try await withTaskCancellationHandler {
+            var early: [ComfyEvent] = []
+            let connected = await awaitRegistered(queue, &early)
+            if !connected { pump.cancel() }
+            do {
+                // The socket's id has to go out with the prompt so its events reach that socket.
+                _ = try await queuePrompt(workflow, promptID, front, extraData, nil, socketClientID: socketID)
+                for e in early { try await onEvent(e) }
+                if connected { try await followSocket(queue, promptID, pollInterval, onEvent) }
+                pump.cancel()
+                return try await awaitHistory(promptID, pollInterval)
+            } catch {
+                let finished = error is ExecutionFailed || error is ExecutionInterrupted || error is PromptRejected
+                    || error is PromptLost
+                if !finished { await cleanUp(promptID) }
+                throw error
+            }
+        } onCancel: {
+            Task { await queue.interrupt() }
+        }
+    }
+
+    /// Waits for the server's first status message. The server registers the socket under its client id before
+    /// sending it, so prompts queued after this reach the socket.
+    private func awaitRegistered(_ queue: EventQueue, _ early: inout [ComfyEvent]) async -> Bool {
+        let deadline = ContinuousClock.now + Self.connectTimeout
+        while true {
+            let left = deadline - ContinuousClock.now
+            if left <= .zero || Task.isCancelled { return false }
+            switch await queue.next(timeout: left) {
+            case .ended, .timedOut: return false
+            case .event(.connected): continue
+            case .event(let e):
+                early.append(e)
+                if case .status = e { return true }
+            }
+        }
+    }
+
+    /// Returns when the prompt finished, when history shows it done, or when the socket ended without saying (the
+    /// caller then polls).
+    private func followSocket(
+        _ queue: EventQueue, _ id: String, _ pollInterval: Duration, _ onEvent: @Sendable (ComfyEvent) async throws -> Void
+    ) async throws {
+        let check = max(Self.socketHistoryCheck, pollInterval)
+        while true {
+            let next = await queue.next(timeout: check)
+            try Task.checkCancellation()
+            switch next {
+            case .ended:
+                return
+            case .timedOut:
+                // Quiet for a while: make sure the prompt didn't finish without us hearing.
+                if let h = try await history(promptID: id), h.completed || h.statusText != nil { return }
+            case .event(let e):
+                if case .connected = e { continue }
+                if let pid = e.promptID, pid != id { continue }
+                try await onEvent(e)
+                switch e {
+                case .executionSuccess: return
+                case .executing(let pid, let node, _) where node == nil && pid == id: return
+                case .executionError(var failure):
+                    failure.promptID = id
+                    throw failure
+                case .executionInterrupted(_, let node): throw ExecutionInterrupted(promptID: id, nodeID: node)
+                default: break
+                }
+            }
+        }
+    }
+
+    /// Polls until the history entry is complete. The server writes history just after it reports success.
+    private func awaitHistory(_ id: String, _ pollInterval: Duration) async throws -> HistoryEntry {
+        var wait = Duration.milliseconds(50)
+        var missing = 0
+        var polls = 0
+        while true {
+            let h = try await history(promptID: id)
+            if let h, h.completed || h.statusText != nil {
+                if h.statusText == "error" { throw Self.failure(id, h) }
+                return h
+            }
+            // Every few polls, check the prompt is still queued. Gone from both queue and history means lost.
+            if h == nil {
+                polls += 1
+                if polls % 5 == 0 {
+                    let q = try await queue()
+                    let known = (q.running + q.pending).contains { $0.promptID == id }
+                    missing = known ? 0 : missing + 1
+                    if missing >= 3, try await history(promptID: id) == nil { throw PromptLost(promptID: id) }
+                }
+            }
+            try await Task.sleep(for: wait)
+            wait = min(wait * 2, pollInterval)
+        }
+    }
+
+    /// Best effort: take the prompt off the queue, or stop it if it's running. Runs outside the caller's task so a
+    /// cancelled caller still gets it done.
+    private func cleanUp(_ id: String) async {
+        await Task {
+            _ = try? await self.exchange(self.post(["queue"], ["delete": [.string(id)]], timeout: Self.cleanupTimeout))
+            _ = try? await self.exchange(self.post(["interrupt"], ["prompt_id": .string(id)], timeout: Self.cleanupTimeout))
+        }.value
+    }
+
+    private static func failure(_ id: String, _ h: HistoryEntry) -> any Error {
+        for m in h.messages {
+            if m.event == "execution_error" { return ComfyEvent.failure(promptID: id, m.data) }
+            if m.event == "execution_interrupted" { return ExecutionInterrupted(promptID: id, nodeID: m.data["node_id"].str) }
+        }
+        return ExecutionFailed(promptID: id, nodeID: nil, nodeType: nil, exceptionType: nil, exceptionMessage: nil, traceback: [])
+    }
+
+    // MARK: Plumbing
+
+    static let connectTimeout = Duration.seconds(10)
+    static let cleanupTimeout: TimeInterval = 5
+    static let socketHistoryCheck = Duration.seconds(10)
+    static let pingInterval = Duration.seconds(20)
+    static let maxErrorBody = 4000
+
+    func url(_ segments: [String], _ query: KeyValuePairs<String, String?> = [:]) -> URL {
+        var c = URLComponents(url: baseURL, resolvingAgainstBaseURL: true)!
+        var path = c.percentEncodedPath
+        while path.hasSuffix("/") { path.removeLast() }
+        for s in segments { path += "/" + Self.encodeSegment(s) }
+        c.percentEncodedPath = path
+        let items = query.compactMap { k, v in v.map { "\(Self.encodeQuery(k))=\(Self.encodeQuery($0))" } }
+        c.percentEncodedQuery = items.isEmpty ? nil : items.joined(separator: "&")
+        return c.url!
+    }
+
+    private static let unreserved = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
+
+    static func encodeSegment(_ s: String) -> String {
+        s.addingPercentEncoding(withAllowedCharacters: unreserved) ?? s
+    }
+
+    static func encodeQuery(_ s: String) -> String {
+        s.addingPercentEncoding(withAllowedCharacters: unreserved) ?? s
+    }
+
+    func request(_ url: URL, method: String = "GET", timeout: TimeInterval? = nil) -> URLRequest {
+        var r = URLRequest(url: url)
+        r.httpMethod = method
+        if let timeout { r.timeoutInterval = timeout }
+        for (k, v) in headers { r.setValue(v, forHTTPHeaderField: k) }
+        return r
+    }
+
+    private func get(_ segments: [String], _ query: KeyValuePairs<String, String?> = [:]) -> URLRequest {
+        request(url(segments, query))
+    }
+
+    private func post(_ segments: [String], _ json: JSONValue, timeout: TimeInterval? = nil) -> URLRequest {
+        var r = request(url(segments), method: "POST", timeout: timeout)
+        r.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        r.httpBody = try? json.jsonData()
+        return r
+    }
+
+    /// Runs a call and returns the body; non-2xx responses throw.
+    private func exchange(
+        _ request: URLRequest, onError: (Int, Data) -> any Error = ComfyUIClient.httpError
+    ) async throws -> Data {
+        let (data, response) = try await session.fetch(request)
+        guard (200..<300).contains(response.statusCode) else { throw onError(response.statusCode, data) }
+        return data
+    }
+
+    static func parse(_ data: Data) throws -> JSONValue? {
+        if data.allSatisfy({ $0 == 0x20 || $0 == 0x0A || $0 == 0x0D || $0 == 0x09 }) { return nil }
+        do {
+            return try JSONValue.parse(data)
+        } catch {
+            throw UnexpectedResponse(message: "server sent invalid JSON")
+        }
+    }
+
+    static func clip(_ data: Data) -> String {
+        let text = String(decoding: data, as: UTF8.self)
+        return text.count <= maxErrorBody ? text : String(text.prefix(maxErrorBody)) + "..."
+    }
+
+    static func httpError(_ code: Int, _ data: Data) -> any Error {
+        let o = (try? JSONValue.parse(data))?.objectValue
+        let msg = o?["error"]?["message"]?.stringValue ?? o?["error"]?.stringValue
+        return ComfyHTTPError(statusCode: code, message: "HTTP \(code)" + (msg.map { ": \($0)" } ?? ""), body: clip(data))
+    }
+
+    static func promptError(_ code: Int, _ data: Data) -> any Error {
+        guard let o = (try? JSONValue.parse(data))?.objectValue, let err = o["error"],
+            err.objectValue != nil || err.stringValue != nil
+        else { return httpError(code, data) }
+        return PromptRejected(
+            statusCode: code, errorType: err["type"]?.stringValue,
+            message: err["message"]?.stringValue ?? err.stringValue ?? "HTTP \(code)", details: err["details"]?.stringValue,
+            nodeErrors: o["node_errors"].obj ?? [:], body: clip(data))
+    }
+
+    static func mimeType(_ name: String) -> String {
+        switch (name as NSString).pathExtension.lowercased() {
+        case "png": return "image/png"
+        case "jpg", "jpeg": return "image/jpeg"
+        case "webp": return "image/webp"
+        case "gif": return "image/gif"
+        default: return "application/octet-stream"
+        }
+    }
+}
+
+/// A `multipart/form-data` body.
+struct Multipart {
+    let boundary = "noodleladle-" + UUID().uuidString.lowercased()
+    private var body = Data()
+
+    mutating func field(_ name: String, _ value: String) {
+        body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(Self.quote(name))\"\r\n\r\n\(value)\r\n".utf8))
+    }
+
+    mutating func file(_ name: String, filename: String, mimeType: String, data: Data) {
+        body.append(
+            Data(
+                "--\(boundary)\r\nContent-Disposition: form-data; name=\"\(Self.quote(name))\"; filename=\"\(Self.quote(filename))\"\r\nContent-Type: \(mimeType)\r\n\r\n"
+                    .utf8))
+        body.append(data)
+        body.append(Data("\r\n".utf8))
+    }
+
+    func finish() -> Data {
+        body + Data("--\(boundary)--\r\n".utf8)
+    }
+
+    /// Quotes and line breaks would end the header value early.
+    static func quote(_ s: String) -> String {
+        s.replacingOccurrences(of: "\"", with: "%22")
+            .replacingOccurrences(of: "\r", with: "%0D").replacingOccurrences(of: "\n", with: "%0A")
+    }
+}

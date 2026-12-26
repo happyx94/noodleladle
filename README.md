@@ -1,0 +1,108 @@
+# noodleladle
+
+[![Swift versions](https://img.shields.io/endpoint?url=https%3A%2F%2Fswiftpackageindex.com%2Fapi%2Fpackages%2Fhappyx94%2Fnoodleladle%2Fbadge%3Ftype%3Dswift-versions)](https://swiftpackageindex.com/happyx94/noodleladle)
+[![Platforms](https://img.shields.io/endpoint?url=https%3A%2F%2Fswiftpackageindex.com%2Fapi%2Fpackages%2Fhappyx94%2Fnoodleladle%2Fbadge%3Ftype%3Dplatforms)](https://swiftpackageindex.com/happyx94/noodleladle)
+
+Swift client for a self-hosted [ComfyUI](https://github.com/Comfy-Org/ComfyUI) server. Queue a workflow, follow its progress over the websocket, then download the outputs. async/await, Swift 6 language mode, no dependencies. Runs on Apple platforms and Linux.
+
+Unofficial. Not affiliated with or endorsed by Comfy Org. For Comfy Cloud, use Comfy Org's own SDK. This one talks to the server API that a ComfyUI install serves on port 8188. It's the Swift sibling of [noodlepot](https://github.com/happyx94/noodlepot) (Kotlin).
+
+```swift
+.package(url: "https://github.com/happyx94/noodleladle", from: "0.1.0")
+```
+
+Then add the `NoodleLadle` product to your target.
+
+## Run a workflow
+
+Export the workflow from ComfyUI with **Workflow > Export (API)**. The regular save format is for the editor and the server won't run it.
+
+```swift
+import NoodleLadle
+
+let comfy = ComfyUIClient(baseURL: URL(string: "http://127.0.0.1:8188")!)
+
+let workflow = try Workflow(json: Data(contentsOf: URL(fileURLWithPath: "workflow_api.json")))
+    .setting("text", to: "a lighthouse at dusk, oil painting", on: "6")
+    .setting("seed", to: 42, on: "3")
+
+let result = try await comfy.run(workflow) { event in
+    if case .progress(_, let node, let value, let max) = event { print("\(node ?? "?"): \(value)/\(max)") }
+}
+
+for out in result.files("images") {
+    try await comfy.view(out.file).write(to: URL(fileURLWithPath: out.file.filename))
+}
+```
+
+`run` opens its own websocket, queues the prompt, waits for it to finish and returns the history entry. If the socket can't connect or drops it polls `/history` instead. It throws `PromptRejected` when validation fails (with the per-node errors), `ExecutionFailed` when a node fails, `ExecutionInterrupted` when the prompt is interrupted and `PromptLost` if the prompt vanishes from the queue without history. If the call ends early (the task is cancelled, or your callback throws) the prompt is removed from the queue or interrupted on the server.
+
+Node ids are strings from the exported file. When you don't want to hard-code them, `nodes(ofClass: "KSampler")` and `nodes(titled: "Positive")` look them up. Titles come from `_meta.title`, so renaming a node in the editor gives it a stable handle. Seeds up to `UInt64.max` keep their exact value.
+
+## Images in
+
+```swift
+let ref = try await comfy.uploadImage(pngData, filename: "cat.png")
+let w = try workflow.setting("image", to: ref.inputPath, on: "10")   // a LoadImage node
+```
+
+The server can rename the upload when a file with that name exists, so use the returned ref. `inputPath` includes the subfolder when there is one. `uploadMask` uploads a mask for an image already on the server; if that image doesn't exist the server still answers 200 but writes nothing.
+
+## Events
+
+`events()` is an `AsyncThrowingStream<ComfyEvent, Error>`. The socket opens when you start iterating and closes when the stream is dropped or the task is cancelled. The server keeps one socket per client id and a second one silently takes over, so iterate it once per `ComfyUIClient`. `run` uses a separate id and doesn't clash. New event cases may show up in minor releases, so keep a `default` branch.
+
+```swift
+for try await e in comfy.events() {
+    switch e {
+    case .executing(_, let node?, _): print("running node \(node)")
+    case .preview(let mime, let data, _, _): showPreview(data, mime)
+    case .executionError(let failure): print(failure)
+    default: break
+    }
+}
+```
+
+The server sends prompt events to the socket whose client id queued the prompt. Prompts queued through the same client (or one with the same `clientID`) show up there. Messages the library doesn't model yet arrive as `.unknown` with the raw data.
+
+## Other calls
+
+| Call | Endpoint |
+| --- | --- |
+| `queuePrompt(_:)` | `POST /prompt` |
+| `queue()`, `deleteFromQueue(_:)`, `clearQueue()` | `/queue` |
+| `interrupt(promptID:)` | `POST /interrupt` |
+| `history(maxItems:offset:)`, `history(promptID:)`, `deleteHistory(_:)`, `clearHistory()` | `/history` |
+| `view(_:)`, `download(_:to:)`, `viewURL(_:)` | `GET /view` |
+| `uploadImage(...)`, `uploadMask(...)` | `/upload/image`, `/upload/mask` |
+| `objectInfo()`, `objectInfo(nodeClass:)` | `/object_info` |
+| `systemStats()` | `/system_stats` |
+| `modelFolders()`, `models(in:)`, `embeddings()` | `/models`, `/embeddings` |
+| `free(unloadModels:freeMemory:)` | `POST /free` |
+
+Responses that vary a lot between servers and custom nodes (`objectInfo`, history `raw`, node outputs) come back as `JSONValue` instead of fixed types.
+
+## Auth and proxies
+
+ComfyUI has no auth of its own. If yours sits behind a reverse proxy that needs a header, pass it:
+
+```swift
+let comfy = ComfyUIClient(
+    baseURL: URL(string: "https://example.com/comfy")!,
+    headers: ["Authorization": "Bearer \(token)"])
+```
+
+The headers go on every request, including the websocket upgrade. A path prefix in the base URL is kept for every call. By default the client makes its own `URLSession` whose delegate drops these headers (and `Authorization`, `Proxy-Authorization` and `Cookie`) when a redirect goes to another scheme, host or port. If you pass your own session, give it a `CredentialStrippingRedirectDelegate` to keep that. `viewURL(_:)` is a plain URL and doesn't carry the headers.
+
+## Linux
+
+Everything works on Linux except the websocket, which depends on the system libcurl. Foundation on Linux uses libcurl for `URLSessionWebSocketTask`, and only curl 8.11 or newer turns WebSocket support on by default. On older distributions (Ubuntu 24.04 included) `events()` throws `URLError(.unsupportedURL)` and `run` falls back to polling history, so it still returns the result, just without live progress or previews.
+
+## Compatibility
+
+- Swift 6.0 or newer. macOS 13, iOS 16, tvOS 16, watchOS 9, visionOS 1, Linux.
+- Tested in CI against ComfyUI v0.50.0 running on CPU, on Linux and macOS: upload, run, websocket events (macOS), download and a rejected prompt.
+
+## License
+
+Apache-2.0. ComfyUI is a trademark of Comfy Org.

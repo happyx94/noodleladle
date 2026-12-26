@@ -1,0 +1,178 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Linux (Swift ${{ matrix.swift }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container: swift:${{ matrix.swift }}
+    strategy:
+      fail-fast: false
+      matrix:
+        swift: ["6.0", "6.4"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build
+        run: swift build
+      - name: Start redirect test server
+        run: |
+          command -v python3 >/dev/null || (apt-get update -qq && apt-get install -y -qq python3)
+          nohup python3 scripts/redirect_test_server.py 8091 8092 > redirect-server.log 2>&1 &
+          for i in $(seq 1 30); do
+            python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8092/echo')" 2>/dev/null && exit 0
+            sleep 1
+          done
+          cat redirect-server.log
+          exit 1
+      - name: Test
+        env:
+          REDIRECT_TEST_SERVER: http://127.0.0.1:8091
+          REDIRECT_TEST_REQUIRED: "1"
+        run: swift test 2>&1 | tee test.log; test ${PIPESTATUS[0]} -eq 0
+        shell: bash
+      - name: Check the redirect tests ran
+        shell: bash
+        run: |
+          grep -q "RedirectTests.testCrossOriginRedirectDropsCredentials' passed" test.log
+          grep -q "RedirectTests.testSameOriginRedirectKeepsCredentials' passed" test.log
+
+  macos:
+    name: macOS
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Start redirect test server
+        run: |
+          nohup python3 scripts/redirect_test_server.py 8091 8092 > redirect-server.log 2>&1 &
+          for i in $(seq 1 30); do
+            python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8092/echo')" 2>/dev/null && exit 0
+            sleep 1
+          done
+          cat redirect-server.log
+          exit 1
+      - name: Build and test
+        env:
+          REDIRECT_TEST_SERVER: http://127.0.0.1:8091
+          REDIRECT_TEST_REQUIRED: "1"
+        run: swift test 2>&1 | tee test.log; test ${PIPESTATUS[0]} -eq 0
+        shell: bash
+      - name: Check the redirect tests ran
+        run: |
+          grep -q "RedirectTests testCrossOriginRedirectDropsCredentials\]' passed" test.log
+          grep -q "RedirectTests testSameOriginRedirectKeepsCredentials\]' passed" test.log
+
+  integration-linux:
+    name: Integration, Linux (ComfyUI v0.50.0, CPU)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      COMFYUI_REF: v0.50.0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Comfy-Org/ComfyUI
+          ref: ${{ env.COMFYUI_REF }}
+          path: comfyui
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install ComfyUI (CPU torch)
+        working-directory: comfyui
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cpu
+          pip install -r requirements.txt
+      - name: Start ComfyUI
+        working-directory: comfyui
+        run: |
+          nohup python main.py --cpu --listen 127.0.0.1 --port 8188 > ../comfyui.log 2>&1 &
+          for i in $(seq 1 120); do
+            if curl -fsS http://127.0.0.1:8188/system_stats > /dev/null; then echo "up after ${i}s"; exit 0; fi
+            sleep 1
+          done
+          cat ../comfyui.log; exit 1
+      - name: Integration tests
+        run: |
+          docker run --rm --network host -v "$PWD:/w" -w /w \
+            -e COMFYUI_URL=http://127.0.0.1:8188 -e COMFYUI_REQUIRED=1 -e COMFYUI_EXPECT_SOCKET=0 \
+            swift:6.0 swift test --filter IntegrationTests 2>&1 | tee it.log
+          test ${PIPESTATUS[0]} -eq 0
+      - name: Check the tests ran
+        run: |
+          # The websocket stream test is skipped on Linux (see README); the other two must pass.
+          grep -q "IntegrationTests.testUploadRunAndDownload' passed" it.log
+          grep -q "IntegrationTests.testBadWorkflowIsRejected' passed" it.log
+      - name: Server log
+        if: always()
+        run: tail -n 200 comfyui.log || true
+
+  integration-macos:
+    name: Integration, macOS (ComfyUI v0.50.0, CPU)
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      COMFYUI_REF: v0.50.0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Comfy-Org/ComfyUI
+          ref: ${{ env.COMFYUI_REF }}
+          path: comfyui
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install ComfyUI
+        working-directory: comfyui
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch torchvision torchaudio
+          pip install -r requirements.txt
+      - name: Start ComfyUI
+        working-directory: comfyui
+        run: |
+          nohup python main.py --cpu --listen 127.0.0.1 --port 8188 > ../comfyui.log 2>&1 &
+          for i in $(seq 1 180); do
+            if curl -fsS http://127.0.0.1:8188/system_stats > /dev/null; then echo "up after ${i}s"; exit 0; fi
+            sleep 1
+          done
+          cat ../comfyui.log; exit 1
+      - name: Integration tests
+        env:
+          COMFYUI_URL: http://127.0.0.1:8188
+          COMFYUI_REQUIRED: "1"
+          COMFYUI_EXPECT_SOCKET: "1"
+        run: swift test --filter IntegrationTests 2>&1 | tee it.log; test ${PIPESTATUS[0]} -eq 0
+        shell: bash
+      - name: Check the tests ran
+        run: |
+          grep -q "IntegrationTests testUploadRunAndDownload\]' passed" it.log
+          grep -q "IntegrationTests testEventsStream\]' passed" it.log
+          grep -q "IntegrationTests testBadWorkflowIsRejected\]' passed" it.log
+      - name: Server log
+        if: always()
+        run: tail -n 200 comfyui.log || true
