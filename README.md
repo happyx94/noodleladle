@@ -3,7 +3,7 @@
 [![Swift versions](https://img.shields.io/endpoint?url=https%3A%2F%2Fswiftpackageindex.com%2Fapi%2Fpackages%2Fhappyx94%2Fnoodleladle%2Fbadge%3Ftype%3Dswift-versions)](https://swiftpackageindex.com/happyx94/noodleladle)
 [![Platforms](https://img.shields.io/endpoint?url=https%3A%2F%2Fswiftpackageindex.com%2Fapi%2Fpackages%2Fhappyx94%2Fnoodleladle%2Fbadge%3Ftype%3Dplatforms)](https://swiftpackageindex.com/happyx94/noodleladle)
 
-Swift client for a self-hosted [ComfyUI](https://github.com/Comfy-Org/ComfyUI) server. Queue a workflow, follow its progress over the websocket, then download the outputs. async/await, Swift 6 language mode, no dependencies. Runs on Apple platforms and Linux.
+Swift client for a self-hosted [ComfyUI](https://github.com/Comfy-Org/ComfyUI) server. Queue a workflow, follow its progress over the websocket, then download the outputs. async/await, Swift 6 language mode, no dependencies. Runs on Apple platforms, Linux and Android.
 
 Unofficial. Not affiliated with or endorsed by Comfy Org. For Comfy Cloud, use Comfy Org's own SDK. This one talks to the server API that a ComfyUI install serves on port 8188. It's the Swift sibling of [noodlepot](https://github.com/happyx94/noodlepot) (Kotlin).
 
@@ -98,9 +98,13 @@ The headers go on every request, including the websocket upgrade. A path prefix 
 
 Everything works on Linux. The websocket depends on the system libcurl, which Foundation uses for `URLSessionWebSocketTask`, and curl only turned WebSocket support on by default in 8.11. In CI the `swift:6.4` image gets live events and the older `swift:6.0` image doesn't. Where it's missing, `events()` throws `URLError(.unsupportedURL)` and `run` falls back to polling history, so it still returns the result, just without live progress or previews.
 
+## Android
+
+CI runs the unit and redirect tests on an Android emulator. Live events over the websocket aren't tested there yet; if they don't work, `run` falls back to polling history like it does on older Linux images.
+
 ## Compatibility
 
-- Swift 6.0 or newer. macOS 13, iOS 16, tvOS 16, watchOS 9, visionOS 1, Linux.
+- Swift 6.0 or newer. macOS 13, iOS 16, tvOS 16, watchOS 9, visionOS 1, Linux, Android (Swift SDK for Android).
 - Tested in CI against ComfyUI v0.50.0 running on CPU, on Linux (Swift 6.0 and 6.4) and macOS: upload, run, websocket events, download, a rejected prompt, and cancelling a run while it is queued, running, or still waiting for the server's queue answer, with and without the websocket.
 
 ## License
