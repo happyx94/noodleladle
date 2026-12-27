@@ -100,7 +100,7 @@ Everything works on Linux. The websocket depends on the system libcurl, which Fo
 
 ## Android
 
-CI runs the unit and redirect tests on an Android emulator. Live events over the websocket aren't tested there yet; if they don't work, `run` falls back to polling history like it does on older Linux images.
+CI runs the unit and redirect tests on an Android emulator for each release. Live events over the websocket aren't tested there yet; if they don't work, `run` falls back to polling history like it does on older Linux images.
 
 ## Compatibility
 
