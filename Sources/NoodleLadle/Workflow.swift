@@ -3,7 +3,7 @@ import Foundation
 /// A workflow in ComfyUI's API format: a map from node id to `{"class_type": ..., "inputs": {...}}`.
 ///
 /// Get one from ComfyUI with **Workflow > Export (API)**. The regular save format (with `nodes` and `links`
-/// arrays) is for the editor and the server won't run it; ``init(json:)`` rejects it with a hint.
+/// arrays) is for the editor and the server won't run it; `init(json:)` rejects it with a hint.
 ///
 /// `Workflow` is a value type. The `setting` methods return a changed copy.
 public struct Workflow: Sendable, Hashable {

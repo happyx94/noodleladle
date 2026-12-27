@@ -68,10 +68,11 @@ public final class ComfyUIClient: Sendable {
 
     // MARK: Prompts and queue
 
-    /// Queue a workflow. Returns as soon as the server accepted it; use ``run(_:promptID:front:extraData:pollInterval:onEvent:)``
+    /// Queue a workflow. Returns as soon as the server accepted it; use ``run(_:promptID:front:extraData:pollInterval:isolation:onEvent:)``
     /// to also wait for the result.
     ///
     /// - Parameters:
+    ///   - workflow: the API-format workflow to queue.
     ///   - promptID: id to use instead of a server-made one. Recent servers require a lowercase UUID.
     ///   - front: put it at the front of the queue.
     ///   - extraData: extra fields for `extra_data`, for example `extra_pnginfo`.
@@ -245,7 +246,7 @@ public final class ComfyUIClient: Sendable {
     /// throws if the connection breaks.
     ///
     /// The server keeps one socket per client id: a second socket with the same id silently replaces the first,
-    /// which then gets no more events. Iterate this once per client. ``run(_:promptID:front:extraData:pollInterval:onEvent:)``
+    /// which then gets no more events. Iterate this once per client. ``run(_:promptID:front:extraData:pollInterval:isolation:onEvent:)``
     /// uses its own client id, so it doesn't interfere.
     ///
     /// The server sends prompt events to the socket whose client id queued the prompt, so prompts queued with
@@ -284,7 +285,12 @@ public final class ComfyUIClient: Sendable {
     /// failed history or queue checks (a timeout, a 5xx from a proxy) are retried before the run gives up.
     ///
     /// - Parameters:
+    ///   - workflow: the API-format workflow to run.
     ///   - promptID: id for the prompt; a new lowercase UUID by default.
+    ///   - front: put it at the front of the queue.
+    ///   - extraData: extra fields for `extra_data`, for example `extra_pnginfo`.
+    ///   - pollInterval: how often to check `/history` when there is no websocket.
+    ///   - isolation: the actor `onEvent` runs on. Leave the default.
     ///   - onEvent: called for websocket events that belong to this prompt, plus queue status and progress text
     ///     that carry no prompt id. It runs on the caller's actor, so a main-actor caller can update UI from it.
     /// - Throws: ``PromptRejected``, ``ExecutionFailed``, ``ExecutionInterrupted``, ``PromptLost``, or
