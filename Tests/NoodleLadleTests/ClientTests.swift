@@ -267,6 +267,125 @@ final class ClientTests: XCTestCase {
         } catch is PromptRejected {}
         XCTAssertFalse(StubProtocol.requests.contains { path($0) == "/prefix/interrupt" })
     }
+
+    // MARK: cleanup rounds and interrupt retries
+
+    private func plainWorkflow() throws -> Workflow {
+        try Workflow(json: #"{"1": {"class_type": "SaveImage", "inputs": {}}}"#)
+    }
+
+    /// Starts run, waits until it polls history (so the prompt is queued), cancels it and waits for it to end.
+    private func cancelOncePolling(_ c: ComfyUIClient) async throws {
+        let w = try plainWorkflow()
+        let task = Task { try await c.run(w, promptID: "p1", pollInterval: .milliseconds(50)) }
+        // Where the websocket can't fail fast, run waits up to the 10s connect timeout before queueing.
+        for _ in 0..<800 where !StubProtocol.requests.contains(where: { path($0) == "/prefix/history/p1" }) {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        task.cancel()
+        do {
+            _ = try await task.value
+            XCTFail("expected cancellation")
+        } catch is CancellationError {}
+    }
+
+    private var interrupts: Int { StubProtocol.requests.filter { path($0) == "/prefix/interrupt" }.count }
+    private var deletes: Int { StubProtocol.requests.filter { path($0) == "/prefix/queue" && $0.method == "POST" }.count }
+
+    /// On a server that honors prompt_id, an interrupt that didn't take is sent again while the prompt still shows
+    /// as running, and stops once it's gone.
+    func testCleanupResendsInterruptUntilStopped() async throws {
+        let sent = Locked(0)
+        let c = try client { r in
+            switch (r.method, path(r)) {
+            case ("POST", "/prefix/prompt"): return (200, json(#"{"prompt_id": "p1", "number": 1}"#))
+            case (_, "/prefix/history/p1"): return (200, json("{}"))
+            case (_, "/prefix/system_stats"): return (200, json(#"{"system": {"comfyui_version": "0.50.0"}}"#))
+            case ("POST", "/prefix/interrupt"):
+                sent.withLock { $0 += 1 }
+                return (200, Data())
+            case ("GET", "/prefix/queue"):
+                // The first two interrupts are dropped; the third one takes.
+                return sent.withLock { $0 } >= 3
+                    ? (200, json(#"{"queue_running": [], "queue_pending": []}"#))
+                    : (200, json(#"{"queue_running": [[1, "p1"]], "queue_pending": []}"#))
+            default: return (200, Data())
+            }
+        }
+        try await cancelOncePolling(c)
+        XCTAssertEqual(interrupts, 3)
+        XCTAssertEqual(deletes, 1, "the queue answer came back, so one round is enough")
+    }
+
+    /// Older servers ignore prompt_id and stop whatever runs, so they get one interrupt and no resends.
+    func testCleanupSendsOneInterruptToOlderServers() async throws {
+        let c = try client { r in
+            switch (r.method, path(r)) {
+            case ("POST", "/prefix/prompt"): return (200, json(#"{"prompt_id": "p1", "number": 1}"#))
+            case (_, "/prefix/history/p1"): return (200, json("{}"))
+            case (_, "/prefix/system_stats"): return (200, json(#"{"system": {"comfyui_version": "0.3.40"}}"#))
+            case ("GET", "/prefix/queue"): return (200, json(#"{"queue_running": [[1, "p1"]], "queue_pending": []}"#))
+            default: return (200, Data())
+            }
+        }
+        try await cancelOncePolling(c)
+        XCTAssertEqual(interrupts, 1)
+    }
+
+    /// A 5xx from the queue request leaves it open whether the prompt got in, so cleanup waits a moment and makes
+    /// two rounds, each sending a delete. The prompt never shows as running, so no interrupt goes out.
+    func testCleanupChecksAgainWhenQueueAnswerIsMissing() async throws {
+        let c = try client { r in
+            switch (r.method, path(r)) {
+            case ("POST", "/prefix/prompt"): return (502, Data("bad gateway".utf8))
+            case ("GET", "/prefix/queue"): return (200, json(#"{"queue_running": [], "queue_pending": [[1, "p1"]]}"#))
+            default: return (200, Data())
+            }
+        }
+        let start = ContinuousClock.now
+        do {
+            _ = try await c.run(try plainWorkflow(), promptID: "p1")
+            XCTFail("expected the HTTP error")
+        } catch let e as ComfyHTTPError {
+            XCTAssertEqual(e.statusCode, 502)
+        }
+        XCTAssertEqual(deletes, 2, "\(StubProtocol.requests.map(path))")
+        XCTAssertEqual(interrupts, 0, "the prompt was never running")
+        XCTAssertGreaterThanOrEqual(ContinuousClock.now - start, .milliseconds(600))
+    }
+
+    /// A 4xx means the request was turned away, so cleanup makes one quick round instead of waiting.
+    func testCleanupMakesOneRoundAfterA4xx() async throws {
+        let c = try client { r in
+            switch (r.method, path(r)) {
+            case ("POST", "/prefix/prompt"): return (403, Data("forbidden".utf8))
+            case ("GET", "/prefix/queue"): return (200, json(#"{"queue_running": [], "queue_pending": []}"#))
+            default: return (200, Data())
+            }
+        }
+        let start = ContinuousClock.now
+        do {
+            _ = try await c.run(try plainWorkflow(), promptID: "p1")
+            XCTFail("expected the HTTP error")
+        } catch let e as ComfyHTTPError {
+            XCTAssertEqual(e.statusCode, 403)
+        }
+        XCTAssertEqual(deletes, 1)
+        XCTAssertLessThan(ContinuousClock.now - start, .milliseconds(300) + ComfyUIClient.connectTimeout)
+    }
+
+    func testVersionAtLeast() {
+        let min = ComfyUIClient.targetedMinVersion
+        XCTAssertTrue(ComfyUIClient.versionAtLeast("0.3.57", min))
+        XCTAssertTrue(ComfyUIClient.versionAtLeast("v0.50.0", min))
+        XCTAssertTrue(ComfyUIClient.versionAtLeast("0.4", min))
+        XCTAssertTrue(ComfyUIClient.versionAtLeast("1.0.0-rc1", min))
+        XCTAssertFalse(ComfyUIClient.versionAtLeast("0.3.56", min))
+        XCTAssertFalse(ComfyUIClient.versionAtLeast("0.3", min))
+        XCTAssertFalse(ComfyUIClient.versionAtLeast("", min))
+        XCTAssertFalse(ComfyUIClient.versionAtLeast(nil, min))
+        XCTAssertFalse(ComfyUIClient.versionAtLeast("dev", min))
+    }
 }
 
 final class RedirectDelegateTests: XCTestCase {

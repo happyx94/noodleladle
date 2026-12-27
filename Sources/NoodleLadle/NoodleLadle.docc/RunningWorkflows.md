@@ -7,7 +7,7 @@ Load an exported workflow, change its inputs, run it and save the outputs.
 ### Add the package
 
 ```swift
-.package(url: "https://github.com/happyx94/noodleladle", from: "0.1.0")
+.package(url: "https://github.com/happyx94/noodleladle", from: "0.1.1")
 ```
 
 Then add the `NoodleLadle` product to your target.
@@ -53,6 +53,11 @@ for output in result.files("images") {
 
 If the task is cancelled or your callback throws, the prompt is removed from the queue, or interrupted if it's
 already running.
+
+If the queue request failed or was cancelled before its answer came back, the server may still get the prompt a moment later.
+Cleanup then looks for it at about 0.3s and again at about 0.6s or later. A prompt that arrives after that can
+still run, so check ``ComfyUIClient/queue()`` or ``ComfyUIClient/history(promptID:)`` with its id if that matters.
+On servers from 0.3.57 on, an interrupt that didn't take is sent again while the prompt still shows as running.
 
 ### Handle failures
 

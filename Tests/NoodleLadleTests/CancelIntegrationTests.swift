@@ -236,11 +236,50 @@ final class CancelIntegrationTests: XCTestCase {
         }
         try await settle(base)
     }
+
+    /// The answer was lost and the prompt reaches the server only after cleanup's first look (a request stuck in a
+    /// slow proxy). Cleanup's second look must still catch it. A blocker keeps the server busy so the late prompt
+    /// waits in the queue, which makes the outcome exact: removed, never run, no interrupt sent.
+    func testPromptLandsAfterFirstCleanupCheck() async throws {
+        let base = try await client()
+        try await settle(base)
+        let blocker = try await base.queuePrompt(try sleep(120)).promptID
+        try await waitUntil("the blocker to start") { try await base.queue().running.contains { $0.promptID == blocker } }
+        let id = UUID().uuidString.lowercased()
+        let gate = PromptGate(loseAnswer: true, forwardDelay: 0.45)
+        defer { gate.close() }
+        let c = try ComfyUIClient(baseURL: base.baseURL, session: gate.session())
+        do {
+            _ = try await c.run(try sleep(60), promptID: id, pollInterval: .milliseconds(200))
+            XCTFail("expected the transport error")
+        } catch let e as URLError {
+            XCTAssertEqual(e.code, .networkConnectionLost)
+        }
+        // The server must have taken the prompt between cleanup's two deletes, or this didn't test the second one.
+        let log = gate.requests
+        let deletes = log.indices.filter { log[$0] == "POST /queue" }
+        let accepted = log.firstIndex(of: "ACCEPTED /prompt")
+        XCTAssertEqual(deletes.count, 2, "\(log)")
+        if deletes.count == 2, let accepted {
+            XCTAssertTrue(deletes[0] < accepted && accepted < deletes[1], "prompt didn't land between the checks: \(log)")
+        } else {
+            XCTFail("the server never accepted the delayed prompt before run returned: \(log)")
+        }
+        XCTAssertFalse(log.contains("POST /interrupt"), "cleanup sent an interrupt for a pending prompt")
+        try await Task.sleep(for: .seconds(1))
+        let q = try await base.queue()
+        XCTAssertFalse(has(q, id), "prompt left in the queue: \(q)")
+        XCTAssertTrue(q.running.contains { $0.promptID == blocker }, "the other prompt was stopped: \(q)")
+        let h = try await base.history(promptID: id)
+        XCTAssertNil(h, "the late prompt ran though cleanup should have removed it")
+        try await settle(base)
+    }
 }
 
 /// Passes requests through to the real server and records them. For POST /prompt it notes when the server
 /// accepted the prompt, can hold the answer back for `answerDelay` seconds, or with `loseAnswer` hands the client
-/// a dropped connection instead. A cancelled client doesn't cancel the forwarded prompt request, since on a real
+/// a dropped connection instead. With `forwardDelay` as well, the client gets the dropped connection at once and the
+/// prompt only goes to the server after that delay. A cancelled client doesn't cancel the forwarded prompt request, since on a real
 /// network it would already be on its way.
 final class PromptGate: @unchecked Sendable {
     private struct State {
@@ -251,11 +290,13 @@ final class PromptGate: @unchecked Sendable {
     private let state = Locked(State())
     let answerDelay: Double
     let loseAnswer: Bool
+    let forwardDelay: Double
     private var sessions: [URLSession] = []
 
-    init(answerDelay: Double = 0, loseAnswer: Bool = false) {
+    init(answerDelay: Double = 0, loseAnswer: Bool = false, forwardDelay: Double = 0) {
         self.answerDelay = answerDelay
         self.loseAnswer = loseAnswer
+        self.forwardDelay = forwardDelay
     }
 
     func session() -> URLSession {
@@ -293,6 +334,23 @@ final class GateProtocol: URLProtocol, @unchecked Sendable {
     private static let inner = URLSession(configuration: .ephemeral)
     private enum Inflight { case idle, running(URLSessionDataTask), delivering, stopped }
     private let inflight = Locked<Inflight>(.idle)
+    #if canImport(Darwin)
+        /// Darwin wants client callbacks on the thread that called startLoading, which runs a run loop.
+        private var clientLoop: Unchecked<(loop: CFRunLoop, modes: CFArray)>?
+    #endif
+
+    /// Runs `body` where client callbacks belong: on Darwin, the run loop of the thread that called startLoading.
+    /// swift-corelibs-foundation has no such rule, so on Linux it runs right away.
+    private func onClientThread(_ body: @escaping @Sendable () -> Void) {
+        #if canImport(Darwin)
+            if let c = clientLoop?.value {
+                CFRunLoopPerformBlock(c.loop, c.modes, body)
+                CFRunLoopWakeUp(c.loop)
+                return
+            }
+        #endif
+        body()
+    }
 
     override class func canInit(with request: URLRequest) -> Bool {
         guard request.url?.scheme == "http" || request.url?.scheme == "https" else { return false }
@@ -303,6 +361,14 @@ final class GateProtocol: URLProtocol, @unchecked Sendable {
     private var isPrompt: Bool { request.httpMethod == "POST" && request.url?.path.hasSuffix("/prompt") == true }
 
     override func startLoading() {
+        #if canImport(Darwin)
+            let loop: CFRunLoop = CFRunLoopGetCurrent()
+            let mode: CFRunLoopMode = CFRunLoopCopyCurrentMode(loop) ?? CFRunLoopMode.defaultMode
+            // The default mode as well as the current one, as Apple's CustomHTTPProtocol sample does, so a thread
+            // that later spins in another mode still delivers.
+            let modes: [CFString] = mode == CFRunLoopMode.defaultMode ? [mode.rawValue] : [CFRunLoopMode.defaultMode.rawValue, mode.rawValue]
+            clientLoop = Unchecked((loop: loop, modes: modes as CFArray))
+        #endif
         var req = request
         if req.httpBody == nil, let stream = req.httpBodyStream { req.httpBody = StubProtocol.read(stream) }
         let gate = Self.current.withLock { $0 }
@@ -313,12 +379,35 @@ final class GateProtocol: URLProtocol, @unchecked Sendable {
         // sync onto that queue, so they go through another queue.
         // URLProtocol isn't Sendable on newer toolchains, so it rides along in a box.
         let me = Unchecked(self)
+        if prompt, let gate, gate.loseAnswer, gate.forwardDelay > 0 {
+            // The client hears about a dropped connection now; the prompt itself arrives later.
+            DispatchQueue.global().async {
+                me.value.onClientThread {
+                    let p = me.value
+                    let go = p.inflight.withLock { s -> Bool in
+                        if case .stopped = s { return false }
+                        s = .delivering
+                        return true
+                    }
+                    if go { p.client?.urlProtocol(p, didFailWithError: URLError(.networkConnectionLost)) }
+                }
+            }
+            DispatchQueue.global().asyncAfter(deadline: .now() + gate.forwardDelay) {
+                Self.inner.dataTask(with: forwarded) { _, _, error in
+                    if error == nil {
+                        gate.markAccepted()
+                        gate.record("ACCEPTED /prompt")
+                    }
+                }.resume()
+            }
+            return
+        }
         DispatchQueue.global().async {
             let t = Self.inner.dataTask(with: forwarded) { data, response, error in
                 let deliver: @Sendable () -> Void = {
                     // corelibs crashes on callbacks for a task it already dropped. Marking the task as delivering
-                    // keeps stopLoading from cancelling under us; a stop that races the callbacks below can still
-                    // slip in, but the window is small.
+                    // keeps stopLoading from cancelling under us. On Linux a stop that races the callbacks below can
+                    // still slip in, but the window is small; on Darwin both run on the client thread.
                     let go = me.value.inflight.withLock { s -> Bool in
                         if case .stopped = s { return false }
                         s = .delivering
@@ -341,9 +430,9 @@ final class GateProtocol: URLProtocol, @unchecked Sendable {
                 }
                 if prompt, error == nil { gate?.markAccepted() }
                 if prompt, let delay = gate?.answerDelay, delay > 0 {
-                    DispatchQueue.global().asyncAfter(deadline: .now() + delay) { deliver() }
+                    DispatchQueue.global().asyncAfter(deadline: .now() + delay) { me.value.onClientThread(deliver) }
                 } else {
-                    deliver()
+                    me.value.onClientThread(deliver)
                 }
             }
             let stopped = me.value.inflight.withLock { s -> Bool in

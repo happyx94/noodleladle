@@ -27,6 +27,8 @@ public final class ComfyUIClient: Sendable {
     public let headers: [String: String]
     public let session: URLSession
     private let ownsSession: Bool
+    /// Whether the server honors `prompt_id` on `/interrupt`, once known.
+    private let targeted = Locked<Bool?>(nil)
 
     /// - Parameters:
     ///   - baseURL: server root. A path prefix such as `https://example.com/comfy` works for servers behind a
@@ -281,8 +283,14 @@ public final class ComfyUIClient: Sendable {
     /// a silent socket can't stall it.
     ///
     /// If the call ends early (cancelled, `onEvent` threw, network error) the prompt is removed from the queue, or
-    /// interrupted if it's already running, best effort. That cleanup can delay the throw by a few seconds. Single
+    /// interrupted if it's already running, best effort. That cleanup can delay the throw by a few seconds, and by
+    /// at most about 10 if the server stops answering. Single
     /// failed history or queue checks (a timeout, a 5xx from a proxy) are retried before the run gives up.
+    ///
+    /// If the queue request failed or was cancelled before its answer came back, the server may still have the
+    /// prompt. Cleanup then checks for it at about 0.3s and again at about 0.6s or later, removing or interrupting
+    /// it each time. A prompt that shows up in the queue after the last check (a request stuck in a slow proxy, say)
+    /// can still run; check ``queue()`` or ``history(promptID:)`` with the prompt id if that matters.
     ///
     /// - Parameters:
     ///   - workflow: the API-format workflow to run.
@@ -316,9 +324,11 @@ public final class ComfyUIClient: Sendable {
             let connected = await awaitRegistered(queue, &early)
             if !connected { pump.cancel() }
             try Task.checkCancellation()
+            var queued = false
             do {
                 // The socket's id has to go out with the prompt so its events reach that socket.
                 _ = try await queuePrompt(workflow, promptID, front, extraData, nil, socketClientID: socketID)
+                queued = true
                 for e in early { try await onEvent(e) }
                 if connected { try await followSocket(queue, promptID, pollInterval, isolation: isolation, onEvent) }
                 pump.cancel()
@@ -327,7 +337,11 @@ public final class ComfyUIClient: Sendable {
                 let finished = error is ExecutionFailed || error is ExecutionInterrupted || error is PromptRejected
                     || error is PromptLost
                 if finished { throw error }
-                await cleanUp(promptID)
+                // Without the answer, the prompt may still be on its way to the queue. A 4xx means the server (or a
+                // proxy in front of it) turned the request away, so there is nothing to wait for.
+                var unsure = !queued
+                if let e = error as? ComfyHTTPError, (400..<500).contains(e.statusCode) { unsure = false }
+                await cleanUp(promptID, queueUnsure: unsure)
                 // Cancelled requests surface as URLError(.cancelled) on some platforms; report the cancellation.
                 if Task.isCancelled { throw CancellationError() }
                 throw error
@@ -446,20 +460,90 @@ public final class ComfyUIClient: Sendable {
 
     /// Best effort: take the prompt off the queue, and interrupt it only if it's the one running. Older servers
     /// ignore `prompt_id` on `/interrupt` and stop whatever runs, so a blind interrupt could hit someone else's job.
-    /// Runs outside the caller's task so a cancelled caller still gets it done.
-    private func cleanUp(_ id: String) async {
+    /// When the queue request may still be landing on the server, it waits a moment first and checks once more
+    /// afterwards. On servers that honor `prompt_id` it resends the interrupt while the prompt is still listed as
+    /// running; older servers get a single interrupt. Runs outside the caller's task so a cancelled caller still
+    /// gets it done.
+    private func cleanUp(_ id: String, queueUnsure: Bool) async {
         await Task {
-            let t = Self.cleanupTimeout
-            if let delete = try? self.post(["queue"], ["delete": [.string(id)]], timeout: t) {
-                _ = try? await self.exchange(delete)
+            let deadline = ContinuousClock.now + Self.cleanupBudget
+            let rounds = queueUnsure ? 2 : 1
+            if queueUnsure { try? await Task.sleep(for: Self.cleanupSettle) }
+            for round in 0..<rounds {
+                if round > 0 { try? await Task.sleep(for: Self.cleanupSettle) }
+                if ContinuousClock.now >= deadline { return }
+                _ = try? await self.exchange(
+                    try self.post(["queue"], ["delete": [.string(id)]], timeout: Self.timeLeft(deadline)))
+                guard await self.isRunning(id, timeout: Self.timeLeft(deadline)) == true else { continue }
+                if await self.targetedInterrupt(deadline) {
+                    await self.interruptUntilStopped(id, deadline)
+                } else {
+                    _ = try? await self.exchange(
+                        try self.post(["interrupt"], ["prompt_id": .string(id)], timeout: Self.timeLeft(deadline)))
+                }
             }
-            guard let data = try? await self.exchange(self.request(self.url(["queue"]), timeout: t)),
-                let o = (try? JSONValue.parse(data))?.objectValue,
-                QueueItem.list(o["queue_running"].arr).contains(where: { $0.promptID == id }),
-                let interrupt = try? self.post(["interrupt"], ["prompt_id": .string(id)], timeout: t)
-            else { return }
-            _ = try? await self.exchange(interrupt)
         }.value
+    }
+
+    /// Whether `/queue` lists the prompt as running, or nil if the check failed.
+    private func isRunning(_ id: String, timeout: TimeInterval) async -> Bool? {
+        guard let data = try? await exchange(request(url(["queue"]), timeout: timeout)),
+            let o = (try? JSONValue.parse(data))?.objectValue
+        else { return nil }
+        return QueueItem.list(o["queue_running"].arr).contains { $0.promptID == id }
+    }
+
+    /// Interrupts the prompt and resends the interrupt while `/queue` still lists it as running, for about
+    /// `cleanupTimeout` in total. The server lists a prompt as running a moment before its executor picks it up,
+    /// and an interrupt that lands in that gap is dropped. Only for servers that honor `prompt_id`.
+    private func interruptUntilStopped(_ id: String, _ cleanupDeadline: ContinuousClock.Instant) async {
+        let deadline = min(ContinuousClock.now + .seconds(Self.cleanupTimeout), cleanupDeadline)
+        while true {
+            _ = try? await exchange(try post(["interrupt"], ["prompt_id": .string(id)], timeout: Self.timeLeft(deadline)))
+            if ContinuousClock.now + Self.interruptRetry >= deadline { return }
+            try? await Task.sleep(for: Self.interruptRetry)
+            guard await isRunning(id, timeout: Self.timeLeft(deadline)) == true else { return }
+        }
+    }
+
+    /// Seconds left until `deadline`, capped at `cleanupTimeout`, with a short floor so a request still gets a
+    /// chance.
+    private static func timeLeft(_ deadline: ContinuousClock.Instant) -> TimeInterval {
+        let c = (deadline - ContinuousClock.now).components
+        return min(cleanupTimeout, max(0.5, Double(c.seconds) + Double(c.attoseconds) / 1e18))
+    }
+
+    /// Whether the server honors `prompt_id` on `/interrupt`, from its version in `/system_stats`. An unknown or
+    /// unreadable version counts as no. A successful answer is cached. Two cleanups at once may both ask, which
+    /// is harmless.
+    private func targetedInterrupt(_ deadline: ContinuousClock.Instant) async -> Bool {
+        if let known = targeted.withLock({ $0 }) { return known }
+        guard let data = try? await exchange(request(url(["system_stats"]), timeout: Self.timeLeft(deadline))),
+            let o = (try? JSONValue.parse(data))?.objectValue
+        else { return false }
+        let yes = Self.versionAtLeast(SystemStats(raw: o).comfyuiVersion, Self.targetedMinVersion)
+        targeted.withLock { $0 = yes }
+        return yes
+    }
+
+    /// First ComfyUI release whose `/interrupt` only stops the prompt named by `prompt_id`.
+    static let targetedMinVersion = (0, 3, 57)
+
+    /// Compares a `major.minor.patch` version, with an optional leading `v` and a trailing suffix such as `-rc1`.
+    static func versionAtLeast(_ version: String?, _ min: (Int, Int, Int)) -> Bool {
+        guard var v = version?.trimmingCharacters(in: .whitespaces) else { return false }
+        if v.hasPrefix("v") { v.removeFirst() }
+        let parts = v.split(separator: ".", maxSplits: 2, omittingEmptySubsequences: false)
+        guard parts.count >= 2 else { return false }
+        var got = [0, 0, 0]
+        for (i, p) in parts.enumerated() {
+            let digits = p.prefix { $0.isASCII && $0.isNumber }
+            guard !digits.isEmpty, let n = Int(digits) else { return false }
+            got[i] = n
+        }
+        let want = [min.0, min.1, min.2]
+        for i in 0..<3 where got[i] != want[i] { return got[i] > want[i] }
+        return true
     }
 
     private static func failure(_ id: String, _ h: HistoryEntry) -> any Error {
@@ -474,6 +558,9 @@ public final class ComfyUIClient: Sendable {
 
     static let connectTimeout = Duration.seconds(10)
     static let cleanupTimeout: TimeInterval = 5
+    static let cleanupSettle = Duration.milliseconds(300)
+    static let cleanupBudget = Duration.seconds(10)
+    static let interruptRetry = Duration.milliseconds(500)
     static let socketHistoryCheck = Duration.seconds(10)
     static let pingInterval = Duration.seconds(20)
     static let maxErrorBody = 4000

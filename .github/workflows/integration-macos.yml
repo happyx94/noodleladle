@@ -56,7 +56,7 @@ jobs:
           grep -q "IntegrationTests testUploadRunAndDownload\]' passed" it.log
           grep -q "IntegrationTests testEventsStream\]' passed" it.log
           grep -q "IntegrationTests testBadWorkflowIsRejected\]' passed" it.log
-          for t in testCancelInterruptsRunning testCancelWhilePending testInterruptedElsewhere testCancelAroundQueueAnswer testQueueAnswerLost testOnEventErrorInterrupts; do
+          for t in testCancelInterruptsRunning testCancelWhilePending testInterruptedElsewhere testCancelAroundQueueAnswer testQueueAnswerLost testPromptLandsAfterFirstCleanupCheck testOnEventErrorInterrupts; do
             grep -q "CancelIntegrationTests $t\]' passed" it.log
           done
       - name: Server log

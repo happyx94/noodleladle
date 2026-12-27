@@ -8,7 +8,7 @@ Swift client for a self-hosted [ComfyUI](https://github.com/Comfy-Org/ComfyUI) s
 Unofficial. Not affiliated with or endorsed by Comfy Org. For Comfy Cloud, use Comfy Org's own SDK. This one talks to the server API that a ComfyUI install serves on port 8188. It's the Swift sibling of [noodlepot](https://github.com/happyx94/noodlepot) (Kotlin).
 
 ```swift
-.package(url: "https://github.com/happyx94/noodleladle", from: "0.1.0")
+.package(url: "https://github.com/happyx94/noodleladle", from: "0.1.1")
 ```
 
 Then add the `NoodleLadle` product to your target.
@@ -35,7 +35,7 @@ for out in result.files("images") {
 }
 ```
 
-`run` opens its own websocket, queues the prompt, waits for it to finish and returns the history entry. If the socket can't connect or drops it polls `/history` instead. It throws `PromptRejected` when validation fails (with the per-node errors), `ExecutionFailed` when a node fails, `ExecutionInterrupted` when the prompt is interrupted and `PromptLost` if the prompt vanishes from the queue without history. If the call ends early (the task is cancelled, or your callback throws) the prompt is removed from the queue or interrupted on the server.
+`run` opens its own websocket, queues the prompt, waits for it to finish and returns the history entry. If the socket can't connect or drops it polls `/history` instead. It throws `PromptRejected` when validation fails (with the per-node errors), `ExecutionFailed` when a node fails, `ExecutionInterrupted` when the prompt is interrupted and `PromptLost` if the prompt vanishes from the queue without history. If the call ends early (the task is cancelled, or your callback throws) the prompt is removed from the queue or interrupted on the server. If the queue request itself failed or was cancelled before its answer came back, cleanup looks for the prompt twice (at about 0.3s and again at 0.6s or later), since it may still be on its way to the server. On servers from 0.3.57 on, which only stop the prompt you name, an interrupt that didn't take is sent again for about 5 seconds.
 
 Node ids are strings from the exported file. When you don't want to hard-code them, `nodes(ofClass: "KSampler")` and `nodes(titled: "Positive")` look them up. Titles come from `_meta.title`, so renaming a node in the editor gives it a stable handle. Seeds up to `UInt64.max` keep their exact value.
 

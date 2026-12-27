@@ -105,7 +105,7 @@ jobs:
         run: |
           grep -q "IntegrationTests.testUploadRunAndDownload' passed" it.log
           grep -q "IntegrationTests.testBadWorkflowIsRejected' passed" it.log
-          for t in testCancelInterruptsRunning testCancelWhilePending testInterruptedElsewhere testCancelAroundQueueAnswer testQueueAnswerLost; do
+          for t in testCancelInterruptsRunning testCancelWhilePending testInterruptedElsewhere testCancelAroundQueueAnswer testQueueAnswerLost testPromptLandsAfterFirstCleanupCheck; do
             grep -q "CancelIntegrationTests.$t' passed" it.log
           done
           if [ "${{ matrix.socket }}" = "1" ]; then grep -q "CancelIntegrationTests.testOnEventErrorInterrupts' passed" it.log; fi

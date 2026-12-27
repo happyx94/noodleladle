@@ -1,7 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.1.1
 
+- When the queue request fails or is cancelled before its answer comes back, cleanup now waits a moment and checks the queue twice, so a prompt that lands late is still removed or interrupted.
+- On servers that honor `prompt_id` on `/interrupt` (0.3.57 and later), cleanup resends the interrupt while the prompt still shows as running, for about 5 seconds. An interrupt sent just as a prompt starts can be dropped. Older servers still get a single interrupt.
+- All of cleanup now fits in about 10 seconds even when the server stops answering. A 4xx answer to the queue request gets one quick round, since the prompt was turned away.
+- Integration test for a prompt that reaches the server after cleanup's first check.
+- The integration tests' request gate now calls back on the loading thread's run loop on macOS, as URLProtocol expects.
 - DocC catalog with a getting started article and grouped API pages, for the hosted docs on Swift Package Index.
 - Doc comment fixes so the docs build without warnings.
 - Integration tests for cancelling `run` against a real ComfyUI: while running, while pending behind another prompt, interrupted by someone else, an `onEvent` error, cancels around the moment the queue answer comes back, and a queue answer lost to a dropped connection. They run on the websocket and the history polling path where available. The tests use a small sleep node in `testdata/comfyui`.
