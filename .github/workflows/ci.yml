@@ -85,6 +85,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cpu
           pip install -r requirements.txt
+          cp ../testdata/comfyui/noodleladle_sleep.py custom_nodes/
       - name: Start ComfyUI
         working-directory: comfyui
         run: |
@@ -104,6 +105,10 @@ jobs:
         run: |
           grep -q "IntegrationTests.testUploadRunAndDownload' passed" it.log
           grep -q "IntegrationTests.testBadWorkflowIsRejected' passed" it.log
+          for t in testCancelInterruptsRunning testCancelWhilePending testInterruptedElsewhere testCancelAroundQueueAnswer testQueueAnswerLost; do
+            grep -q "CancelIntegrationTests.$t' passed" it.log
+          done
+          if [ "${{ matrix.socket }}" = "1" ]; then grep -q "CancelIntegrationTests.testOnEventErrorInterrupts' passed" it.log; fi
           # The websocket stream test only runs where libcurl supports websockets.
           if [ "${{ matrix.socket }}" = "1" ]; then grep -q "IntegrationTests.testEventsStream' passed" it.log; fi
       - name: Server log

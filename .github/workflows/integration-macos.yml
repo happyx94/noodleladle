@@ -34,6 +34,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install torch torchvision torchaudio
           pip install -r requirements.txt
+          cp ../testdata/comfyui/noodleladle_sleep.py custom_nodes/
       - name: Start ComfyUI
         working-directory: comfyui
         run: |
@@ -55,6 +56,9 @@ jobs:
           grep -q "IntegrationTests testUploadRunAndDownload\]' passed" it.log
           grep -q "IntegrationTests testEventsStream\]' passed" it.log
           grep -q "IntegrationTests testBadWorkflowIsRejected\]' passed" it.log
+          for t in testCancelInterruptsRunning testCancelWhilePending testInterruptedElsewhere testCancelAroundQueueAnswer testQueueAnswerLost testOnEventErrorInterrupts; do
+            grep -q "CancelIntegrationTests $t\]' passed" it.log
+          done
       - name: Server log
         if: always()
         run: tail -n 200 comfyui.log || true
