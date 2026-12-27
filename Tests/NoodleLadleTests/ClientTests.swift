@@ -111,13 +111,14 @@ final class ClientTests: XCTestCase {
             // Linux Foundation doesn't hand download tasks a file through a custom URLProtocol. The integration
             // test covers download on Linux against a real server.
             throw XCTSkip("download through URLProtocol needs Darwin")
+        #else
+            let c = try client { _ in (200, Data(repeating: 7, count: 1000)) }
+            let dest = FileManager.default.temporaryDirectory.appendingPathComponent("noodleladle-\(UUID().uuidString)")
+            defer { try? FileManager.default.removeItem(at: dest) }
+            let n = try await c.download(FileRef(filename: "v.mp4"), to: dest)
+            XCTAssertEqual(n, 1000)
+            XCTAssertEqual(try Data(contentsOf: dest).count, 1000)
         #endif
-        let c = try client { _ in (200, Data(repeating: 7, count: 1000)) }
-        let dest = FileManager.default.temporaryDirectory.appendingPathComponent("noodleladle-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: dest) }
-        let n = try await c.download(FileRef(filename: "v.mp4"), to: dest)
-        XCTAssertEqual(n, 1000)
-        XCTAssertEqual(try Data(contentsOf: dest).count, 1000)
     }
 
     // MARK: run, without a socket (the stub refuses websockets, so run polls)

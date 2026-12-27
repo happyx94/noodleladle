@@ -8,7 +8,7 @@ import XCTest
 @testable import NoodleLadle
 
 /// In-process fake server. Tests set `handler`; every request is recorded in `requests`.
-final class StubProtocol: URLProtocol, @unchecked Sendable {
+final class StubProtocol: URLProtocol {
     struct Recorded: Sendable {
         var method: String
         var url: URL
@@ -74,3 +74,8 @@ final class StubProtocol: URLProtocol, @unchecked Sendable {
 func json(_ text: String) -> Data { Data(text.utf8) }
 
 func path(_ r: StubProtocol.Recorded) -> String { r.url.path }
+
+// URLProtocol is marked not Sendable on Android, so claiming it there only earns a warning.
+#if !os(Android)
+    extension StubProtocol: @unchecked Sendable {}
+#endif

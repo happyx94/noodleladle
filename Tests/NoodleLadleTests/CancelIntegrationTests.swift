@@ -329,7 +329,7 @@ final class PromptGate: @unchecked Sendable {
     }
 }
 
-final class GateProtocol: URLProtocol, @unchecked Sendable {
+final class GateProtocol: URLProtocol {
     static let current = Locked<PromptGate?>(nil)
     private static let inner = URLSession(configuration: .ephemeral)
     private enum Inflight { case idle, running(URLSessionDataTask), delivering, stopped }
@@ -458,3 +458,8 @@ struct Unchecked<T>: @unchecked Sendable {
     let value: T
     init(_ value: T) { self.value = value }
 }
+
+// URLProtocol is marked not Sendable on Android, so claiming it there only earns a warning.
+#if !os(Android)
+    extension GateProtocol: @unchecked Sendable {}
+#endif
