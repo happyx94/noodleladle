@@ -35,7 +35,7 @@ for out in result.files("images") {
 }
 ```
 
-`run` opens its own websocket, queues the prompt, waits for it to finish and returns the history entry. If the socket can't connect or drops it polls `/history` instead. It throws `PromptRejected` when validation fails (with the per-node errors), `ExecutionFailed` when a node fails, `ExecutionInterrupted` when the prompt is interrupted and `PromptLost` if the prompt vanishes from the queue without history. If the call ends early (the task is cancelled, or your callback throws) the prompt is removed from the queue or interrupted on the server. If the queue request itself failed or was cancelled before its answer came back, cleanup looks for the prompt twice (at about 0.3s and again at 0.6s or later), since it may still be on its way to the server. On servers from 0.3.57 on, which only stop the prompt you name, an interrupt that didn't take is sent again for about 5 seconds.
+`run` opens its own websocket, queues the prompt, waits for it to finish and returns the history entry. If the socket can't connect or drops it polls `/history` instead. It throws `PromptRejected` when validation fails (with the per-node errors), `ExecutionFailed` when a node fails, `ExecutionInterrupted` when the prompt is interrupted and `PromptLost` if the prompt vanishes from the queue without history. If the call ends early (the task is cancelled, or your callback throws) the prompt is cancelled on the server: with the jobs API's cancel call on ComfyUI 0.26.0 and newer, otherwise by removing it from the queue or interrupting it. If the queue request itself failed or was cancelled before its answer came back, cleanup looks for the prompt twice (at about 0.3s and again at 0.6s or later), since it may still be on its way to the server. On servers from 0.3.57 on, which only stop the prompt you name, an interrupt that didn't take is sent again for about 5 seconds.
 
 Node ids are strings from the exported file. When you don't want to hard-code them, `nodes(ofClass: "KSampler")` and `nodes(titled: "Positive")` look them up. Titles come from `_meta.title`, so renaming a node in the editor gives it a stable handle. Seeds up to `UInt64.max` keep their exact value.
 
@@ -74,6 +74,7 @@ Core calls go to the `/api` paths (`/api/prompt`, `/api/queue` and so on), which
 | `queuePrompt(_:)` | `POST /api/prompt` |
 | `queue()`, `deleteFromQueue(_:)`, `clearQueue()` | `/api/queue` |
 | `interrupt(promptID:)` | `POST /api/interrupt` |
+| `cancelPrompt(_:)` | `POST /api/jobs/{id}/cancel`, or `/api/queue` and `/api/interrupt` on older servers |
 | `history(maxItems:offset:)`, `history(promptID:)`, `deleteHistory(_:)`, `clearHistory()` | `/api/history` |
 | `view(_:)`, `download(_:to:)`, `viewURL(_:)` | `GET /api/view` |
 | `uploadImage(...)`, `uploadMask(...)` | `/api/upload/image`, `/api/upload/mask` |
@@ -84,6 +85,14 @@ Core calls go to the `/api` paths (`/api/prompt`, `/api/queue` and so on), which
 | `jobs(_:)`, `job(_:)`, `cancelJob(_:)`, `cancelJobs(_:)` | `/api/jobs` |
 
 Responses that vary a lot between servers and custom nodes (`objectInfo`, history `raw`, node outputs) come back as `JSONValue` instead of fixed types.
+
+## Cancelling a prompt
+
+```swift
+let cancelled = try await comfy.cancelPrompt(promptID)
+```
+
+`cancelPrompt(_:)` stops a prompt whether it's waiting or running, on any server. It uses the jobs API's cancel call where the server has it (0.26.0 on). Older servers get a queue delete plus an interrupt by id, which only stops that prompt from 0.3.57 on. A 404 or 405 from the jobs call (for a UUID prompt id) switches the client to the older calls for good. On servers that check the id, a running prompt is waited on: the call returns once the server no longer lists it as running, resending the cancel meanwhile, for up to about 5s. A node that never checks for interrupts can make it take the full 5s. A finished or unknown id gives `false`, not an error. An error doesn't mean nothing was cancelled, since a later step can fail after an earlier one went through. To stop a prompt started with `run`, cancel its task instead; it cleans up the same way.
 
 ## Jobs
 
@@ -129,7 +138,7 @@ CI runs the unit and redirect tests on an Android emulator for each release. Liv
 ## Compatibility
 
 - Swift 6.0 or newer. macOS 13, iOS 16, tvOS 16, watchOS 9, visionOS 1, Linux, Android (Swift SDK for Android).
-- Tested in CI against ComfyUI v0.50.0 running on CPU, on Linux (Swift 6.0 and 6.4) and macOS: upload, run, websocket events, download, a rejected prompt, and cancelling a run while it is queued, running, or still waiting for the server's queue answer, with and without the websocket, and the jobs API: listing, paging, single jobs and cancelling.
+- Tested in CI against ComfyUI v0.50.0 running on CPU, on Linux (Swift 6.0 and 6.4) and macOS: upload, run, websocket events, download, a rejected prompt, and cancelling a run while it is queued, running, or still waiting for the server's queue answer, with and without the websocket, the jobs API (listing, paging, single jobs and cancelling) and `cancelPrompt(_:)` on both the jobs API and the older calls.
 
 ## License
 

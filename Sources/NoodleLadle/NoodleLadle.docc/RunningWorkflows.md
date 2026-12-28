@@ -51,8 +51,9 @@ for output in result.files("images") {
 }
 ```
 
-If the task is cancelled or your callback throws, the prompt is removed from the queue, or interrupted if it's
-already running.
+If the task is cancelled or your callback throws, the prompt is cancelled on the server: with the jobs API's
+cancel call on ComfyUI 0.26.0 and newer, otherwise by removing it from the queue, or interrupting it if it's
+already running. To cancel a prompt you didn't start with `run`, use ``ComfyUIClient/cancelPrompt(_:)``.
 
 If the queue request failed or was cancelled before its answer came back, the server may still get the prompt a moment later.
 Cleanup then looks for it at about 0.3s and again at about 0.6s or later. A prompt that arrives after that can

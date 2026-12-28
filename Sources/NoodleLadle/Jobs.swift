@@ -210,8 +210,13 @@ extension ComfyUIClient {
         return try await cancel(["api", "jobs", "cancel"], ["job_ids": .array(ids.map(JSONValue.string))])
     }
 
-    private func cancel(_ segments: [String], _ body: [String: JSONValue]) async throws -> Bool {
-        var r = request(url(segments), method: "POST")
+    /// ``cancelJob(_:)`` with a request time limit, for cleanup.
+    func cancelJob(_ id: String, timeout: TimeInterval) async throws -> Bool {
+        try await cancel(["api", "jobs", id, "cancel"], [:], timeout: timeout)
+    }
+
+    private func cancel(_ segments: [String], _ body: [String: JSONValue], timeout: TimeInterval? = nil) async throws -> Bool {
+        var r = request(url(segments), method: "POST", timeout: timeout)
         r.setValue("application/json", forHTTPHeaderField: "Content-Type")
         r.httpBody = try JSONValue.object(body).jsonData()
         let data = try await exchange(r, onError: Self.jobsError, fallback: false)

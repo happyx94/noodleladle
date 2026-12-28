@@ -15,6 +15,7 @@
 - ``run(_:promptID:front:extraData:pollInterval:isolation:onEvent:)``
 - ``queuePrompt(_:promptID:front:extraData:partialExecutionTargets:)``
 - ``events()``
+- ``cancelPrompt(_:)``
 - ``interrupt(promptID:)``
 
 ### Queue and history

@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.0
+
+- New `cancelPrompt(_:)` stops a pending or running prompt on any server. On ComfyUI 0.26.0 and newer
+  it uses `POST /api/jobs/{id}/cancel`, which the server checks and acts on in one step, so it can't
+  hit another prompt that started in between. Older servers get a queue delete plus an interrupt by
+  id, only if `/api/queue` lists the prompt as running. On servers that check the id (0.26.0 on,
+  or 0.3.57 on with the older calls) it waits for a running prompt to stop, resending the cancel
+  meanwhile, for up to about 5s.
+- `run`'s cleanup now uses the same jobs cancel call when the server has it, resent while the prompt
+  is still listed as running. Older servers get the same calls as before.
+- New integration tests run `cancelPrompt(_:)` against a real ComfyUI on both paths, and the late queue
+  request test now covers both too.
+
 ## 0.2.1
 
 - Core calls now use the `/api` paths (`/api/prompt`, `/api/queue`, `/api/history`, `/api/view` and

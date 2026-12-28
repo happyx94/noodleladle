@@ -31,6 +31,8 @@ public final class ComfyUIClient: Sendable {
     private let targeted = Locked<Bool?>(nil)
     /// Which paths the server answers on, once known.
     private let routes = Locked<Routes>(.unknown)
+    /// Whether the server has the jobs cancel call (ComfyUI 0.26.0+), once known.
+    let jobsCancel = Locked<Bool?>(nil)
 
     enum Routes: Sendable {
         case unknown
@@ -133,6 +135,65 @@ public final class ComfyUIClient: Sendable {
     /// recent servers; older ones stop whatever runs).
     public func interrupt(promptID: String? = nil) async throws {
         _ = try await exchange(try post(["interrupt"], .object(promptID.map { ["prompt_id": .string($0)] } ?? [:])))
+    }
+
+    /// Stop a prompt whether it's waiting in the queue or running, on any server version. Returns whether there
+    /// was anything to cancel right then: a finished or unknown id gives false, not an error.
+    ///
+    /// On ComfyUI 0.26.0 and newer it uses the jobs API's cancel call, which checks and acts on the server in one
+    /// step, so it can't stop another prompt that started in the meantime. On older servers it takes the prompt
+    /// off the queue and, if `/api/queue` lists it as running, interrupts it by id. Servers older than 0.3.57
+    /// ignore the id on `/api/interrupt` and stop whatever runs, so there is a small window where a prompt that
+    /// just started could be hit. A 404 or 405 from the jobs cancel call for a UUID prompt id switches this client
+    /// to the older calls for good.
+    ///
+    /// On servers that check the id (0.26.0 and newer, or 0.3.57 and newer on the older calls), a running prompt
+    /// is waited on: the call returns once the server no longer lists it as running, resending the cancel
+    /// meanwhile (ComfyUI lists a prompt as running a moment before it can be interrupted). That wait is capped at
+    /// about 5s and ends early if the calling task is cancelled. A node that doesn't check for interrupts keeps
+    /// the prompt running, so the call then takes the full 5s. Older servers get a single interrupt and no wait.
+    ///
+    /// True means the server took the cancel; the prompt's history shows it as interrupted when it was already
+    /// running. An error doesn't mean nothing was cancelled: a later step may have failed after an earlier one
+    /// went through.
+    /// - Throws: ``InvalidJobID`` for an empty id, or the error of the first request that failed.
+    @discardableResult
+    public func cancelPrompt(_ promptID: String) async throws -> Bool {
+        guard !promptID.isEmpty else { throw InvalidJobID(ids: [""]) }
+        if jobsCancel.withLock({ $0 }) != false {
+            do {
+                let ok = try await cancelJob(promptID)
+                jobsCancel.withLock { $0 = true }
+                if ok {
+                    await stopRunning(promptID, ContinuousClock.now + .seconds(Self.cleanupTimeout)) {
+                        _ = try await self.cancelJob(promptID, timeout: $0)
+                    }
+                }
+                return ok
+            } catch is JobsUnsupported {
+                // Only a UUID is sure to fit the route; any other id (ComfyUI takes any prompt id) can miss it on a
+                // server that has the call.
+                if Self.isJobID(promptID) { jobsCancel.withLock { $0 = false } }
+            }
+        }
+        let q = try await queue()
+        let pending = q.pending.contains { $0.promptID == promptID }
+        var running = q.running.contains { $0.promptID == promptID }
+        if pending {
+            try await deleteFromQueue([promptID])
+            // It may have started between the snapshot and the delete.
+            running = try await queue().running.contains { $0.promptID == promptID }
+        }
+        guard running else { return pending }
+        try await interrupt(promptID: promptID)
+        // Resending only makes sense where the server checks the id; elsewhere a resend could hit the next prompt.
+        let deadline = ContinuousClock.now + .seconds(Self.cleanupTimeout)
+        if await targetedInterrupt(deadline) {
+            await stopRunning(promptID, deadline) { t in
+                _ = try await self.exchange(try self.post(["interrupt"], ["prompt_id": .string(promptID)], timeout: t))
+            }
+        }
+        return true
     }
 
     // MARK: History and outputs
@@ -477,7 +538,9 @@ public final class ComfyUIClient: Sendable {
         return try await call()
     }
 
-    /// Best effort: take the prompt off the queue, and interrupt it only if it's the one running. Older servers
+    /// Best effort: cancel the prompt. On servers with the jobs cancel call (ComfyUI 0.26.0+) that's one call the
+    /// server checks itself, resent while the prompt is still listed as running. Otherwise take the prompt off the
+    /// queue, and interrupt it only if it's the one running. Older servers
     /// ignore `prompt_id` on `/interrupt` and stop whatever runs, so a blind interrupt could hit someone else's job.
     /// When the queue request may still be landing on the server, it waits a moment first and checks once more
     /// afterwards. On servers that honor `prompt_id` it resends the interrupt while the prompt is still listed as
@@ -491,6 +554,21 @@ public final class ComfyUIClient: Sendable {
             for round in 0..<rounds {
                 if round > 0 { try? await Task.sleep(for: Self.cleanupSettle) }
                 if ContinuousClock.now >= deadline { return }
+                if self.jobsCancel.withLock({ $0 }) != false {
+                    do {
+                        let ok = try await self.cancelJob(id, timeout: Self.timeLeft(deadline))
+                        self.jobsCancel.withLock { $0 = true }
+                        if ok {
+                            let stop = min(ContinuousClock.now + .seconds(Self.cleanupTimeout), deadline)
+                            await self.stopRunning(id, stop) { _ = try await self.cancelJob(id, timeout: $0) }
+                        }
+                        continue
+                    } catch is JobsUnsupported {
+                        if Self.isJobID(id) { self.jobsCancel.withLock { $0 = false } }
+                    } catch {
+                        // A timeout or a 5xx from a proxy: fall back to the older calls for this round.
+                    }
+                }
                 _ = try? await self.exchange(
                     try self.post(["queue"], ["delete": [.string(id)]], timeout: Self.timeLeft(deadline)))
                 guard await self.isRunning(id, timeout: Self.timeLeft(deadline)) == true else { continue }
@@ -522,6 +600,22 @@ public final class ComfyUIClient: Sendable {
             if ContinuousClock.now + Self.interruptRetry >= deadline { return }
             try? await Task.sleep(for: Self.interruptRetry)
             guard await isRunning(id, timeout: Self.timeLeft(deadline)) == true else { return }
+        }
+    }
+
+    /// Waits while `/queue` lists the prompt as running, calling `again` (with the request time left) every
+    /// `interruptRetry`, until `deadline` or the task is cancelled. Errors end the wait quietly; the cancel itself
+    /// already went out. `again` must only act on this prompt.
+    private func stopRunning(
+        _ id: String, _ deadline: ContinuousClock.Instant, again: @Sendable (TimeInterval) async throws -> Void
+    ) async {
+        guard await isRunning(id, timeout: Self.timeLeft(deadline)) == true else { return }
+        while true {
+            if ContinuousClock.now + Self.interruptRetry >= deadline { return }
+            try? await Task.sleep(for: Self.interruptRetry)
+            if Task.isCancelled { return }
+            guard await isRunning(id, timeout: Self.timeLeft(deadline)) == true else { return }
+            try? await again(Self.timeLeft(deadline))
         }
     }
 

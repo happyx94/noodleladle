@@ -149,6 +149,7 @@ final class CancelIntegrationTests: XCTestCase {
         XCTAssertTrue(q.running.contains { $0.promptID == blocker }, "the other prompt was stopped: \(q)")
         // Some servers stop whatever runs when the id doesn't match, so a pending prompt must not send one.
         XCTAssertFalse(gate.requests.contains("POST /api/interrupt"), "cleanup sent an interrupt for a pending prompt")
+        XCTAssertTrue(gate.requests.contains("POST /api/jobs/\(id)/cancel"), "cleanup didn't use the jobs cancel call: \(gate.requests)")
         let h = try await c.history(promptID: id)
         XCTAssertNil(h, "our prompt ran though it was cancelled while pending")
         try await settle(c)
@@ -240,7 +241,12 @@ final class CancelIntegrationTests: XCTestCase {
     /// The answer was lost and the prompt reaches the server only after cleanup's first look (a request stuck in a
     /// slow proxy). Cleanup's second look must still catch it. A blocker keeps the server busy so the late prompt
     /// waits in the queue, which makes the outcome exact: removed, never run, no interrupt sent.
-    func testPromptLandsAfterFirstCleanupCheck() async throws {
+    func testPromptLandsAfterFirstCleanupCheck() async throws { try await promptLandsLate(oldCalls: false) }
+
+    /// The same on the path older servers take, where each pass is a queue delete and a queue check.
+    func testPromptLandsAfterFirstCleanupCheckOldCalls() async throws { try await promptLandsLate(oldCalls: true) }
+
+    private func promptLandsLate(oldCalls: Bool) async throws {
         let base = try await client()
         try await settle(base)
         let blocker = try await base.queuePrompt(try sleep(120)).promptID
@@ -249,15 +255,21 @@ final class CancelIntegrationTests: XCTestCase {
         let gate = PromptGate(loseAnswer: true, forwardDelay: 0.45)
         defer { gate.close() }
         let c = try ComfyUIClient(baseURL: base.baseURL, session: gate.session())
+        if oldCalls { c.jobsCancel.withLock { $0 = false } }
         do {
             _ = try await c.run(try sleep(60), promptID: id, pollInterval: .milliseconds(200))
             XCTFail("expected the transport error")
         } catch let e as URLError {
             XCTAssertEqual(e.code, .networkConnectionLost)
         }
-        // The server must have taken the prompt between cleanup's two deletes, or this didn't test the second one.
+        // The server must have taken the prompt between cleanup's two passes, or this didn't test the second one.
+        // Each pass starts with a jobs cancel call (ComfyUI 0.26.0+) or, on older servers, a queue delete.
         let log = gate.requests
-        let deletes = log.indices.filter { log[$0] == "POST /api/queue" }
+        let cancel = "POST /api/jobs/\(id)/cancel"
+        let pass = oldCalls ? "POST /api/queue" : cancel
+        let other = oldCalls ? cancel : "POST /api/queue"
+        let deletes = log.indices.filter { log[$0] == pass }
+        XCTAssertFalse(log.contains(other), "cleanup took the wrong path: \(log)")
         let accepted = log.firstIndex(of: "ACCEPTED /prompt")
         XCTAssertEqual(deletes.count, 2, "\(log)")
         if deletes.count == 2, let accepted {
@@ -273,6 +285,65 @@ final class CancelIntegrationTests: XCTestCase {
         let h = try await base.history(promptID: id)
         XCTAssertNil(h, "the late prompt ran though cleanup should have removed it")
         try await settle(base)
+    }
+}
+
+extension CancelIntegrationTests {
+    /// cancelPrompt drops a pending prompt without touching the one in front of it and stops a running one.
+    /// Finished and unknown ids give false. It also stops a prompt cancelled the moment the server lists it as
+    /// running, when a single interrupt can be dropped.
+    func testCancelPrompt() async throws { try await cancelPromptCase(oldCalls: false) }
+
+    /// The same on the path older servers take: a queue delete plus a targeted interrupt.
+    func testCancelPromptOldCalls() async throws { try await cancelPromptCase(oldCalls: true) }
+
+    private func cancelPromptCase(oldCalls: Bool) async throws {
+        let c = try await client()
+        try await settle(c)
+        if oldCalls { c.jobsCancel.withLock { $0 = false } }
+        let blocker = try await c.queuePrompt(try sleep(120)).promptID
+        let waiting = try await c.queuePrompt(try sleep(1)).promptID
+        try await waitUntil("the blocker to be listed as running") { try await c.queue().running.contains { $0.promptID == blocker } }
+
+        var ok = try await c.cancelPrompt(waiting)
+        XCTAssertTrue(ok, "pending prompt")
+        try await Task.sleep(for: .seconds(2))
+        var q = try await c.queue()
+        XCTAssertFalse((q.running + q.pending).contains { $0.promptID == waiting }, "\(q)")
+        XCTAssertTrue(q.running.contains { $0.promptID == blocker }, "cancelling the pending prompt stopped the running one: \(q)")
+
+        ok = try await c.cancelPrompt(blocker)
+        XCTAssertTrue(ok, "running prompt")
+        q = try await c.queue()
+        XCTAssertFalse(q.running.contains { $0.promptID == blocker }, "still running after cancelPrompt returned: \(q)")
+        try await waitUntil("an interrupted history entry") {
+            guard let h = try await c.history(promptID: blocker) else { return false }
+            return h.messages.contains { $0.event == "execution_interrupted" }
+        }
+        XCTAssertEqual(c.jobsCancel.withLock { $0 }, !oldCalls)
+
+        ok = try await c.cancelPrompt(blocker)
+        XCTAssertFalse(ok, "finished prompt")
+        ok = try await c.cancelPrompt(UUID().uuidString.lowercased())
+        XCTAssertFalse(ok, "unknown prompt")
+        let h = try await c.history(promptID: waiting)
+        XCTAssertNil(h, "the cancelled pending prompt ran anyway")
+
+        // Right as it starts.
+        let fresh = try await c.queuePrompt(try sleep(60)).promptID
+        let deadline = ContinuousClock.now + .seconds(30)
+        while !(try await c.queue().running.contains(where: { $0.promptID == fresh })) {
+            guard ContinuousClock.now < deadline else { return XCTFail("the fresh prompt never started") }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        ok = try await c.cancelPrompt(fresh)
+        XCTAssertTrue(ok, "prompt cancelled right as it starts")
+        q = try await c.queue()
+        XCTAssertFalse(q.running.contains { $0.promptID == fresh }, "still running after cancelPrompt returned: \(q)")
+        try await waitUntil("an interrupted history entry for the fresh prompt") {
+            guard let h = try await c.history(promptID: fresh) else { return false }
+            return h.messages.contains { $0.event == "execution_interrupted" }
+        }
     }
 }
 
