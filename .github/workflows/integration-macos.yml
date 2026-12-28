@@ -1,9 +1,15 @@
-name: Integration, macOS
+name: Integration, macOS run
+run-name: Integration, macOS run ${{ inputs.caller }}
 
-# Runs by hand (before a release). It needs an arm64 Mac for current PyTorch wheels,
-# and arm64 hosted runners are short right now, so it stays off the push path.
+# Started by integration-macos-gate.yml, which waits for it and tries again when GitHub has no
+# macOS runner. Start that one by hand, not this, so a missing runner doesn't fail a run.
 on:
   workflow_dispatch:
+    inputs:
+      caller:
+        description: Set by integration-macos-gate.yml
+        required: false
+        default: manual
 
 permissions:
   contents: read
