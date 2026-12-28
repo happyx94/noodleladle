@@ -158,7 +158,7 @@ extension ComfyUIClient {
             "limit": query.limit.flatMap { $0 > 0 ? String($0) : nil },
             "offset": query.offset.flatMap { $0 > 0 ? String($0) : nil },
         ]
-        let data = try await exchange(get(["api", "jobs"], q), onError: Self.jobsError)
+        let data = try await exchange(request(url(["api", "jobs"], q)), onError: Self.jobsError, fallback: false)
         guard let o = try Self.parse(data)?.objectValue, let list = o["jobs"].arr else {
             throw UnexpectedResponse(message: "/api/jobs response has no jobs list")
         }
@@ -175,7 +175,7 @@ extension ComfyUIClient {
         guard !id.isEmpty else { throw InvalidJobID(ids: [""]) }
         let data: Data
         do {
-            data = try await exchange(get(["api", "jobs", id]), onError: Self.jobError)
+            data = try await exchange(request(url(["api", "jobs", id])), onError: Self.jobError, fallback: false)
         } catch let e as ComfyHTTPError where e.statusCode == 404 {
             // jobError only leaves the jobs API's own "Job not found" as a plain 404.
             return nil
@@ -211,7 +211,10 @@ extension ComfyUIClient {
     }
 
     private func cancel(_ segments: [String], _ body: [String: JSONValue]) async throws -> Bool {
-        let data = try await exchange(try post(segments, .object(body)), onError: Self.jobsError)
+        var r = request(url(segments), method: "POST")
+        r.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        r.httpBody = try JSONValue.object(body).jsonData()
+        let data = try await exchange(r, onError: Self.jobsError, fallback: false)
         guard let value = try Self.parse(data)?.objectValue?["cancelled"] else {
             throw UnexpectedResponse(message: "/\(segments.joined(separator: "/")) response has no cancelled field")
         }

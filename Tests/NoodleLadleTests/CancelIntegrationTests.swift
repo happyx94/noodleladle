@@ -148,7 +148,7 @@ final class CancelIntegrationTests: XCTestCase {
         let q = try await c.queue()
         XCTAssertTrue(q.running.contains { $0.promptID == blocker }, "the other prompt was stopped: \(q)")
         // Some servers stop whatever runs when the id doesn't match, so a pending prompt must not send one.
-        XCTAssertFalse(gate.requests.contains("POST /interrupt"), "cleanup sent an interrupt for a pending prompt")
+        XCTAssertFalse(gate.requests.contains("POST /api/interrupt"), "cleanup sent an interrupt for a pending prompt")
         let h = try await c.history(promptID: id)
         XCTAssertNil(h, "our prompt ran though it was cancelled while pending")
         try await settle(c)
@@ -257,7 +257,7 @@ final class CancelIntegrationTests: XCTestCase {
         }
         // The server must have taken the prompt between cleanup's two deletes, or this didn't test the second one.
         let log = gate.requests
-        let deletes = log.indices.filter { log[$0] == "POST /queue" }
+        let deletes = log.indices.filter { log[$0] == "POST /api/queue" }
         let accepted = log.firstIndex(of: "ACCEPTED /prompt")
         XCTAssertEqual(deletes.count, 2, "\(log)")
         if deletes.count == 2, let accepted {
@@ -265,7 +265,7 @@ final class CancelIntegrationTests: XCTestCase {
         } else {
             XCTFail("the server never accepted the delayed prompt before run returned: \(log)")
         }
-        XCTAssertFalse(log.contains("POST /interrupt"), "cleanup sent an interrupt for a pending prompt")
+        XCTAssertFalse(log.contains("POST /api/interrupt"), "cleanup sent an interrupt for a pending prompt")
         try await Task.sleep(for: .seconds(1))
         let q = try await base.queue()
         XCTAssertFalse(has(q, id), "prompt left in the queue: \(q)")

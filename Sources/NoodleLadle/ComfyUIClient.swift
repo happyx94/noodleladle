@@ -29,6 +29,16 @@ public final class ComfyUIClient: Sendable {
     private let ownsSession: Bool
     /// Whether the server honors `prompt_id` on `/interrupt`, once known.
     private let targeted = Locked<Bool?>(nil)
+    /// Which paths the server answers on, once known.
+    private let routes = Locked<Routes>(.unknown)
+
+    enum Routes: Sendable {
+        case unknown
+        /// Under `/api`, as every tagged ComfyUI release does.
+        case api
+        /// Only the old unprefixed paths (servers from before mid 2024, or a proxy that only forwards those).
+        case legacy
+    }
 
     /// - Parameters:
     ///   - baseURL: server root. A path prefix such as `https://example.com/comfy` works for servers behind a
@@ -155,12 +165,21 @@ public final class ComfyUIClient: Sendable {
     /// Download a file to `destination`, replacing it. Returns the number of bytes written.
     @discardableResult
     public func download(_ file: FileRef, to destination: URL) async throws -> Int64 {
-        try await session.download(request(viewURL(file)), to: destination).1
+        let r = request(viewURL(file))
+        do {
+            let size = try await session.download(r, to: destination).1
+            if Self.strippingAPI(r.url, base: baseURL) != nil { routes.withLock { if $0 == .unknown { $0 = .api } } }
+            return size
+        } catch let e as ComfyHTTPError where e.statusCode == 404 {
+            guard let legacy = await legacyRequest(r) else { throw e }
+            return try await session.download(legacy, to: destination).1
+        }
     }
 
-    /// The `/view` URL for a file, for handing to an image loader. It doesn't carry ``headers``.
+    /// The `/api/view` URL for a file, or `/view` once the client has found an old server, for handing to an image
+    /// loader. It doesn't carry ``headers``.
     public func viewURL(_ file: FileRef) -> URL {
-        url(["view"], ["filename": file.filename, "subfolder": file.subfolder, "type": file.type])
+        api(["view"], ["filename": file.filename, "subfolder": file.subfolder, "type": file.type])
     }
 
     // MARK: Uploads
@@ -197,7 +216,7 @@ public final class ComfyUIClient: Sendable {
     }
 
     private func uploaded(_ form: Multipart, _ path: [String]) async throws -> FileRef {
-        var r = request(url(path), method: "POST")
+        var r = request(api(path), method: "POST")
         r.setValue("multipart/form-data; boundary=\(form.boundary)", forHTTPHeaderField: "Content-Type")
         r.httpBody = form.finish()
         guard let ref = FileRef(try Self.parse(await exchange(r))?.objectValue) else {
@@ -487,7 +506,7 @@ public final class ComfyUIClient: Sendable {
 
     /// Whether `/queue` lists the prompt as running, or nil if the check failed.
     private func isRunning(_ id: String, timeout: TimeInterval) async -> Bool? {
-        guard let data = try? await exchange(request(url(["queue"]), timeout: timeout)),
+        guard let data = try? await exchange(request(api(["queue"]), timeout: timeout)),
             let o = (try? JSONValue.parse(data))?.objectValue
         else { return nil }
         return QueueItem.list(o["queue_running"].arr).contains { $0.promptID == id }
@@ -518,7 +537,7 @@ public final class ComfyUIClient: Sendable {
     /// is harmless.
     private func targetedInterrupt(_ deadline: ContinuousClock.Instant) async -> Bool {
         if let known = targeted.withLock({ $0 }) { return known }
-        guard let data = try? await exchange(request(url(["system_stats"]), timeout: Self.timeLeft(deadline))),
+        guard let data = try? await exchange(request(api(["system_stats"]), timeout: Self.timeLeft(deadline))),
             let o = (try? JSONValue.parse(data))?.objectValue
         else { return false }
         let yes = Self.versionAtLeast(SystemStats(raw: o).comfyuiVersion, Self.targetedMinVersion)
@@ -597,24 +616,93 @@ public final class ComfyUIClient: Sendable {
         return r
     }
 
-    func get(_ segments: [String], _ query: KeyValuePairs<String, String?> = [:]) -> URLRequest {
-        request(url(segments, query))
+    /// URL of a core route. ComfyUI has served every route under `/api` since before its first tagged release
+    /// (v0.0.1, August 2024), and v0.50.0 deprecates the unprefixed copies, so the prefix is used unless the server
+    /// turned out to only know the old paths.
+    func api(_ segments: [String], _ query: KeyValuePairs<String, String?> = [:]) -> URL {
+        routes.withLock { $0 } == .legacy ? url(segments, query) : url(["api"] + segments, query)
     }
 
+    /// GET request for a core route.
+    func get(_ segments: [String], _ query: KeyValuePairs<String, String?> = [:]) -> URLRequest {
+        request(api(segments, query))
+    }
+
+    /// POST request with a JSON body for a core route.
     func post(_ segments: [String], _ json: JSONValue, timeout: TimeInterval? = nil) throws -> URLRequest {
-        var r = request(url(segments), method: "POST", timeout: timeout)
+        var r = request(api(segments), method: "POST", timeout: timeout)
         r.setValue("application/json", forHTTPHeaderField: "Content-Type")
         r.httpBody = try json.jsonData()
         return r
     }
 
-    /// Runs a call and returns the body; non-2xx responses throw.
+    /// Runs a call and returns the body; non-2xx responses throw. A 404 from an `/api` path, while the client
+    /// doesn't know yet which paths the server uses, makes it check (see ``legacyRequest(_:)``) and send the call
+    /// again without the prefix on an old server. `fallback` is false for routes that only exist under `/api`.
     func exchange(
-        _ request: URLRequest, onError: (Int, Data) -> any Error = ComfyUIClient.httpError
+        _ request: URLRequest, onError: (Int, Data) -> any Error = ComfyUIClient.httpError, fallback: Bool = true
     ) async throws -> Data {
         let (data, response) = try await session.fetch(request)
-        guard (200..<300).contains(response.statusCode) else { throw onError(response.statusCode, data) }
-        return data
+        if (200..<300).contains(response.statusCode) {
+            if fallback, Self.strippingAPI(request.url, base: baseURL) != nil {
+                routes.withLock { if $0 == .unknown { $0 = .api } }
+            }
+            return data
+        }
+        if fallback, response.statusCode == 404, let legacy = await legacyRequest(request) {
+            let (data, response) = try await session.fetch(legacy)
+            guard (200..<300).contains(response.statusCode) else { throw onError(response.statusCode, data) }
+            return data
+        }
+        throw onError(response.statusCode, data)
+    }
+
+    /// The request without the `/api` prefix if it has one and the server only answers the old paths: already
+    /// known, or found now because it answers `/system_stats` but not `/api/system_stats`. A clear answer either
+    /// way is cached; anything else (an error, a 401 from a proxy, a login page) leaves the question open for the
+    /// next 404.
+    func legacyRequest(_ request: URLRequest) async -> URLRequest? {
+        guard let stripped = Self.strippingAPI(request.url, base: baseURL) else { return nil }
+        var r = request
+        r.url = stripped
+        switch routes.withLock({ $0 }) {
+        case .api: return nil
+        case .legacy: return r  // another call found out while this one was out
+        case .unknown: break
+        }
+        // Keep within the caller's own time limit, such as a cleanup budget.
+        let timeout = min(request.timeoutInterval, 30)
+        func probe(_ segments: [String]) async -> Int? {
+            guard let answer = try? await session.fetch(self.request(url(segments), timeout: timeout)) else { return nil }
+            let (data, response) = answer
+            // A 200 that isn't the stats object, such as a proxy login page, says nothing.
+            if (200..<300).contains(response.statusCode), (try? JSONValue.parse(data))?.objectValue == nil { return nil }
+            return response.statusCode
+        }
+        let prefixed = await probe(["api", "system_stats"])
+        if let code = prefixed, (200..<300).contains(code) {
+            routes.withLock { if $0 == .unknown { $0 = .api } }
+            return nil
+        }
+        guard prefixed == 404, let code = await probe(["system_stats"]), (200..<300).contains(code) else { return nil }
+        let legacy = routes.withLock { r -> Bool in
+            if r == .unknown { r = .legacy }
+            return r == .legacy
+        }
+        return legacy ? r : nil
+    }
+
+    /// `url` with the `/api` segment right after the base path removed, or nil if it doesn't have one.
+    static func strippingAPI(_ url: URL?, base: URL) -> URL? {
+        guard let url, var c = URLComponents(url: url, resolvingAgainstBaseURL: true),
+            let b = URLComponents(url: base, resolvingAgainstBaseURL: true)
+        else { return nil }
+        var root = b.percentEncodedPath
+        while root.hasSuffix("/") { root.removeLast() }
+        let path = c.percentEncodedPath
+        guard path.hasPrefix(root + "/api/") else { return nil }
+        c.percentEncodedPath = root + path.dropFirst(root.count + 4)
+        return c.url
     }
 
     static func parse(_ data: Data) throws -> JSONValue? {

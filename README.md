@@ -67,18 +67,20 @@ The server sends prompt events to the socket whose client id queued the prompt. 
 
 ## Other calls
 
+Core calls go to the `/api` paths (`/api/prompt`, `/api/queue` and so on), which every tagged ComfyUI release serves; ComfyUI 0.50.0 deprecates the unprefixed copies. On a server or proxy that only answers the old paths, the first 404 makes the client check `/system_stats` and use the old paths from then on. `viewURL(_:)` returns an `/api/view` URL until then. The websocket stays at `/ws`, which isn't deprecated.
+
 | Call | Endpoint |
 | --- | --- |
-| `queuePrompt(_:)` | `POST /prompt` |
-| `queue()`, `deleteFromQueue(_:)`, `clearQueue()` | `/queue` |
-| `interrupt(promptID:)` | `POST /interrupt` |
-| `history(maxItems:offset:)`, `history(promptID:)`, `deleteHistory(_:)`, `clearHistory()` | `/history` |
-| `view(_:)`, `download(_:to:)`, `viewURL(_:)` | `GET /view` |
-| `uploadImage(...)`, `uploadMask(...)` | `/upload/image`, `/upload/mask` |
-| `objectInfo()`, `objectInfo(nodeClass:)` | `/object_info` |
-| `systemStats()` | `/system_stats` |
-| `modelFolders()`, `models(in:)`, `embeddings()` | `/models`, `/embeddings` |
-| `free(unloadModels:freeMemory:)` | `POST /free` |
+| `queuePrompt(_:)` | `POST /api/prompt` |
+| `queue()`, `deleteFromQueue(_:)`, `clearQueue()` | `/api/queue` |
+| `interrupt(promptID:)` | `POST /api/interrupt` |
+| `history(maxItems:offset:)`, `history(promptID:)`, `deleteHistory(_:)`, `clearHistory()` | `/api/history` |
+| `view(_:)`, `download(_:to:)`, `viewURL(_:)` | `GET /api/view` |
+| `uploadImage(...)`, `uploadMask(...)` | `/api/upload/image`, `/api/upload/mask` |
+| `objectInfo()`, `objectInfo(nodeClass:)` | `/api/object_info` |
+| `systemStats()` | `/api/system_stats` |
+| `modelFolders()`, `models(in:)`, `embeddings()` | `/api/models`, `/api/embeddings` |
+| `free(unloadModels:freeMemory:)` | `POST /api/free` |
 | `jobs(_:)`, `job(_:)`, `cancelJob(_:)`, `cancelJobs(_:)` | `/api/jobs` |
 
 Responses that vary a lot between servers and custom nodes (`objectInfo`, history `raw`, node outputs) come back as `JSONValue` instead of fixed types.

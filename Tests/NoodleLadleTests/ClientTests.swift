@@ -18,7 +18,7 @@ final class ClientTests: XCTestCase {
     func testURLsKeepPrefixAndEncode() throws {
         let c = try ComfyUIClient(baseURL: base, session: StubProtocol.session())
         let u = c.viewURL(FileRef(filename: "a b+c&d.png", subfolder: "x/y", type: "temp"))
-        XCTAssertEqual(u.absoluteString, "http://comfy.test/prefix/view?filename=a%20b%2Bc%26d.png&subfolder=x%2Fy&type=temp")
+        XCTAssertEqual(u.absoluteString, "http://comfy.test/prefix/api/view?filename=a%20b%2Bc%26d.png&subfolder=x%2Fy&type=temp")
         XCTAssertEqual(c.url(["history", "a/b"]).absoluteString, "http://comfy.test/prefix/history/a%2Fb")
         XCTAssertEqual(c.socketURL("id1").absoluteString, "ws://comfy.test/prefix/ws?clientId=id1")
         XCTAssertEqual(c.url(["models", ".."]).absoluteString, "http://comfy.test/prefix/models/%2E%2E")
@@ -40,7 +40,7 @@ final class ClientTests: XCTestCase {
         XCTAssertEqual(q.number, 3)
         let r = try XCTUnwrap(StubProtocol.requests.last)
         XCTAssertEqual(r.method, "POST")
-        XCTAssertEqual(path(r), "/prefix/prompt")
+        XCTAssertEqual(path(r), "/prefix/api/prompt")
         XCTAssertEqual(r.headers["X-Token"], "t")
         let body = try JSONValue.parse(r.body)
         XCTAssertEqual(body["client_id"]?.stringValue, c.clientID)
@@ -80,8 +80,8 @@ final class ClientTests: XCTestCase {
     func testQueueAndHistoryParsing() async throws {
         let c = try client { r in
             switch path(r) {
-            case "/prefix/queue": return (200, json(#"{"queue_running": [[1, "a", {}, {}, []]], "queue_pending": [[2, "b"], ["bad"]]}"#))
-            case "/prefix/history/zz": return (200, json("{}"))
+            case "/prefix/api/queue": return (200, json(#"{"queue_running": [[1, "a", {}, {}, []]], "queue_pending": [[2, "b"], ["bad"]]}"#))
+            case "/prefix/api/history/zz": return (200, json("{}"))
             default: return (404, Data())
             }
         }
@@ -97,7 +97,7 @@ final class ClientTests: XCTestCase {
         let ref = try await c.uploadImage(Data([1, 2, 3]), filename: "cat.png", overwrite: true)
         XCTAssertEqual(ref, FileRef(filename: "cat (1).png", type: "input"))
         let r = try XCTUnwrap(StubProtocol.requests.last)
-        XCTAssertEqual(path(r), "/prefix/upload/image")
+        XCTAssertEqual(path(r), "/prefix/api/upload/image")
         let type = try XCTUnwrap(r.headers["Content-Type"])
         XCTAssertTrue(type.hasPrefix("multipart/form-data; boundary="), type)
         let body = String(decoding: r.body, as: UTF8.self)
@@ -127,15 +127,15 @@ final class ClientTests: XCTestCase {
         let calls = Locked(0)
         let c = try client { r in
             switch path(r) {
-            case "/prefix/prompt": return (200, json(#"{"prompt_id": "p1", "number": 1}"#))
-            case "/prefix/history/p1":
+            case "/prefix/api/prompt": return (200, json(#"{"prompt_id": "p1", "number": 1}"#))
+            case "/prefix/api/history/p1":
                 let n = calls.withLock { n -> Int in
                     n += 1
                     return n
                 }
                 if n < 3 { return (200, json("{}")) }
                 return (200, json(#"{"p1": {"outputs": {}, "status": {"status_str": "success", "completed": true, "messages": []}}}"#))
-            case "/prefix/queue": return (200, json(#"{"queue_running": [[1, "p1"]], "queue_pending": []}"#))
+            case "/prefix/api/queue": return (200, json(#"{"queue_running": [[1, "p1"]], "queue_pending": []}"#))
             default: return (404, Data())
             }
         }
@@ -148,8 +148,8 @@ final class ClientTests: XCTestCase {
     func testRunReportsFailureFromHistory() async throws {
         let c = try client { r in
             switch path(r) {
-            case "/prefix/prompt": return (200, json(#"{"prompt_id": "p1", "number": 1}"#))
-            case "/prefix/history/p1":
+            case "/prefix/api/prompt": return (200, json(#"{"prompt_id": "p1", "number": 1}"#))
+            case "/prefix/api/history/p1":
                 return (200, json(#"{"p1": {"outputs": {}, "status": {"status_str": "error", "completed": false, "messages": [["execution_error", {"node_id": "4", "node_type": "VAEDecode", "exception_message": "oom", "traceback": []}]]}}}"#))
             default: return (404, Data())
             }
@@ -163,15 +163,15 @@ final class ClientTests: XCTestCase {
             XCTAssertEqual(e.nodeID, "4")
             XCTAssertEqual(e.exceptionMessage, "oom")
         }
-        XCTAssertFalse(StubProtocol.requests.contains { path($0) == "/prefix/interrupt" }, "no cleanup for a finished prompt")
+        XCTAssertFalse(StubProtocol.requests.contains { path($0) == "/prefix/api/interrupt" }, "no cleanup for a finished prompt")
     }
 
     func testRunNoticesLostPrompt() async throws {
         let c = try client { r in
             switch path(r) {
-            case "/prefix/prompt": return (200, json(#"{"prompt_id": "p1", "number": 1}"#))
-            case "/prefix/history/p1": return (200, json("{}"))
-            case "/prefix/queue": return (200, json(#"{"queue_running": [], "queue_pending": []}"#))
+            case "/prefix/api/prompt": return (200, json(#"{"prompt_id": "p1", "number": 1}"#))
+            case "/prefix/api/history/p1": return (200, json("{}"))
+            case "/prefix/api/queue": return (200, json(#"{"queue_running": [], "queue_pending": []}"#))
             default: return (404, Data())
             }
         }
@@ -187,9 +187,9 @@ final class ClientTests: XCTestCase {
     func testCancelledRunCleansUp() async throws {
         let c = try client { r in
             switch path(r) {
-            case "/prefix/prompt": return (200, json(#"{"prompt_id": "p1", "number": 1}"#))
-            case "/prefix/history/p1": return (200, json("{}"))
-            case "/prefix/queue": return (200, json(#"{"queue_running": [[1, "p1"]], "queue_pending": []}"#))
+            case "/prefix/api/prompt": return (200, json(#"{"prompt_id": "p1", "number": 1}"#))
+            case "/prefix/api/history/p1": return (200, json("{}"))
+            case "/prefix/api/queue": return (200, json(#"{"queue_running": [[1, "p1"]], "queue_pending": []}"#))
             default: return (200, Data())
             }
         }
@@ -197,7 +197,7 @@ final class ClientTests: XCTestCase {
         let task = Task { try await c.run(w, promptID: "p1", pollInterval: .milliseconds(50)) }
         // Wait until the prompt is queued and polling has started.
         // Where the websocket can't fail fast, run waits up to the 10s connect timeout before queueing.
-        for _ in 0..<800 where !StubProtocol.requests.contains(where: { path($0) == "/prefix/history/p1" }) {
+        for _ in 0..<800 where !StubProtocol.requests.contains(where: { path($0) == "/prefix/api/history/p1" }) {
             try await Task.sleep(for: .milliseconds(25))
         }
         task.cancel()
@@ -206,9 +206,9 @@ final class ClientTests: XCTestCase {
             XCTFail("expected cancellation")
         } catch is CancellationError {}
         let paths = StubProtocol.requests.map(path)
-        let delete = StubProtocol.requests.first { path($0) == "/prefix/queue" && $0.method == "POST" }
+        let delete = StubProtocol.requests.first { path($0) == "/prefix/api/queue" && $0.method == "POST" }
         XCTAssertEqual(try delete.map { try JSONValue.parse($0.body) }, ["delete": ["p1"]], "\(paths)")
-        let interrupt = StubProtocol.requests.first { path($0) == "/prefix/interrupt" }
+        let interrupt = StubProtocol.requests.first { path($0) == "/prefix/api/interrupt" }
         XCTAssertEqual(try interrupt.map { try JSONValue.parse($0.body) }, ["prompt_id": "p1"], "\(paths)")
     }
 
@@ -216,8 +216,8 @@ final class ClientTests: XCTestCase {
         let calls = Locked(0)
         let c = try client { r in
             switch path(r) {
-            case "/prefix/prompt": return (200, json(#"{"prompt_id": "p1", "number": 1}"#))
-            case "/prefix/history/p1":
+            case "/prefix/api/prompt": return (200, json(#"{"prompt_id": "p1", "number": 1}"#))
+            case "/prefix/api/history/p1":
                 let n = calls.withLock { n -> Int in
                     n += 1
                     return n
@@ -230,22 +230,22 @@ final class ClientTests: XCTestCase {
         let w = try Workflow(json: #"{"1": {"class_type": "SaveImage", "inputs": {}}}"#)
         let h = try await c.run(w, promptID: "p1", pollInterval: .milliseconds(10))
         XCTAssertTrue(h.succeeded)
-        XCTAssertFalse(StubProtocol.requests.contains { path($0) == "/prefix/interrupt" })
+        XCTAssertFalse(StubProtocol.requests.contains { path($0) == "/prefix/api/interrupt" })
     }
 
     func testCleanupLeavesOtherRunningPromptsAlone() async throws {
         let c = try client { r in
             switch path(r) {
-            case "/prefix/prompt": return (200, json(#"{"prompt_id": "p1", "number": 1}"#))
-            case "/prefix/history/p1": return (200, json("{}"))
-            case "/prefix/queue": return (200, json(#"{"queue_running": [[1, "someone-else"]], "queue_pending": [[2, "p1"]]}"#))
+            case "/prefix/api/prompt": return (200, json(#"{"prompt_id": "p1", "number": 1}"#))
+            case "/prefix/api/history/p1": return (200, json("{}"))
+            case "/prefix/api/queue": return (200, json(#"{"queue_running": [[1, "someone-else"]], "queue_pending": [[2, "p1"]]}"#))
             default: return (200, Data())
             }
         }
         let w = try Workflow(json: #"{"1": {"class_type": "SaveImage", "inputs": {}}}"#)
         let task = Task { try await c.run(w, promptID: "p1", pollInterval: .milliseconds(50)) }
         // Where the websocket can't fail fast, run waits up to the 10s connect timeout before queueing.
-        for _ in 0..<800 where !StubProtocol.requests.contains(where: { path($0) == "/prefix/history/p1" }) {
+        for _ in 0..<800 where !StubProtocol.requests.contains(where: { path($0) == "/prefix/api/history/p1" }) {
             try await Task.sleep(for: .milliseconds(25))
         }
         task.cancel()
@@ -253,20 +253,20 @@ final class ClientTests: XCTestCase {
             _ = try await task.value
             XCTFail("expected cancellation")
         } catch is CancellationError {}
-        XCTAssertTrue(StubProtocol.requests.contains { path($0) == "/prefix/queue" && $0.method == "POST" })
-        XCTAssertFalse(StubProtocol.requests.contains { path($0) == "/prefix/interrupt" }, "must not interrupt another prompt")
+        XCTAssertTrue(StubProtocol.requests.contains { path($0) == "/prefix/api/queue" && $0.method == "POST" })
+        XCTAssertFalse(StubProtocol.requests.contains { path($0) == "/prefix/api/interrupt" }, "must not interrupt another prompt")
     }
 
     func testRunRejectedPromptIsNotCleanedUp() async throws {
         let c = try client { r in
-            path(r) == "/prefix/prompt" ? (400, json(#"{"error": {"type": "invalid_prompt", "message": "nope"}, "node_errors": {}}"#)) : (200, Data())
+            path(r) == "/prefix/api/prompt" ? (400, json(#"{"error": {"type": "invalid_prompt", "message": "nope"}, "node_errors": {}}"#)) : (200, Data())
         }
         let w = try Workflow(json: #"{"1": {"class_type": "SaveImage", "inputs": {}}}"#)
         do {
             _ = try await c.run(w)
             XCTFail("expected rejection")
         } catch is PromptRejected {}
-        XCTAssertFalse(StubProtocol.requests.contains { path($0) == "/prefix/interrupt" })
+        XCTAssertFalse(StubProtocol.requests.contains { path($0) == "/prefix/api/interrupt" })
     }
 
     // MARK: cleanup rounds and interrupt retries
@@ -280,7 +280,7 @@ final class ClientTests: XCTestCase {
         let w = try plainWorkflow()
         let task = Task { try await c.run(w, promptID: "p1", pollInterval: .milliseconds(50)) }
         // Where the websocket can't fail fast, run waits up to the 10s connect timeout before queueing.
-        for _ in 0..<800 where !StubProtocol.requests.contains(where: { path($0) == "/prefix/history/p1" }) {
+        for _ in 0..<800 where !StubProtocol.requests.contains(where: { path($0) == "/prefix/api/history/p1" }) {
             try await Task.sleep(for: .milliseconds(25))
         }
         task.cancel()
@@ -290,8 +290,8 @@ final class ClientTests: XCTestCase {
         } catch is CancellationError {}
     }
 
-    private var interrupts: Int { StubProtocol.requests.filter { path($0) == "/prefix/interrupt" }.count }
-    private var deletes: Int { StubProtocol.requests.filter { path($0) == "/prefix/queue" && $0.method == "POST" }.count }
+    private var interrupts: Int { StubProtocol.requests.filter { path($0) == "/prefix/api/interrupt" }.count }
+    private var deletes: Int { StubProtocol.requests.filter { path($0) == "/prefix/api/queue" && $0.method == "POST" }.count }
 
     /// On a server that honors prompt_id, an interrupt that didn't take is sent again while the prompt still shows
     /// as running, and stops once it's gone.
@@ -299,13 +299,13 @@ final class ClientTests: XCTestCase {
         let sent = Locked(0)
         let c = try client { r in
             switch (r.method, path(r)) {
-            case ("POST", "/prefix/prompt"): return (200, json(#"{"prompt_id": "p1", "number": 1}"#))
-            case (_, "/prefix/history/p1"): return (200, json("{}"))
-            case (_, "/prefix/system_stats"): return (200, json(#"{"system": {"comfyui_version": "0.50.0"}}"#))
-            case ("POST", "/prefix/interrupt"):
+            case ("POST", "/prefix/api/prompt"): return (200, json(#"{"prompt_id": "p1", "number": 1}"#))
+            case (_, "/prefix/api/history/p1"): return (200, json("{}"))
+            case (_, "/prefix/api/system_stats"): return (200, json(#"{"system": {"comfyui_version": "0.50.0"}}"#))
+            case ("POST", "/prefix/api/interrupt"):
                 sent.withLock { $0 += 1 }
                 return (200, Data())
-            case ("GET", "/prefix/queue"):
+            case ("GET", "/prefix/api/queue"):
                 // The first two interrupts are dropped; the third one takes.
                 return sent.withLock { $0 } >= 3
                     ? (200, json(#"{"queue_running": [], "queue_pending": []}"#))
@@ -322,10 +322,10 @@ final class ClientTests: XCTestCase {
     func testCleanupSendsOneInterruptToOlderServers() async throws {
         let c = try client { r in
             switch (r.method, path(r)) {
-            case ("POST", "/prefix/prompt"): return (200, json(#"{"prompt_id": "p1", "number": 1}"#))
-            case (_, "/prefix/history/p1"): return (200, json("{}"))
-            case (_, "/prefix/system_stats"): return (200, json(#"{"system": {"comfyui_version": "0.3.40"}}"#))
-            case ("GET", "/prefix/queue"): return (200, json(#"{"queue_running": [[1, "p1"]], "queue_pending": []}"#))
+            case ("POST", "/prefix/api/prompt"): return (200, json(#"{"prompt_id": "p1", "number": 1}"#))
+            case (_, "/prefix/api/history/p1"): return (200, json("{}"))
+            case (_, "/prefix/api/system_stats"): return (200, json(#"{"system": {"comfyui_version": "0.3.40"}}"#))
+            case ("GET", "/prefix/api/queue"): return (200, json(#"{"queue_running": [[1, "p1"]], "queue_pending": []}"#))
             default: return (200, Data())
             }
         }
@@ -338,8 +338,8 @@ final class ClientTests: XCTestCase {
     func testCleanupChecksAgainWhenQueueAnswerIsMissing() async throws {
         let c = try client { r in
             switch (r.method, path(r)) {
-            case ("POST", "/prefix/prompt"): return (502, Data("bad gateway".utf8))
-            case ("GET", "/prefix/queue"): return (200, json(#"{"queue_running": [], "queue_pending": [[1, "p1"]]}"#))
+            case ("POST", "/prefix/api/prompt"): return (502, Data("bad gateway".utf8))
+            case ("GET", "/prefix/api/queue"): return (200, json(#"{"queue_running": [], "queue_pending": [[1, "p1"]]}"#))
             default: return (200, Data())
             }
         }
@@ -359,8 +359,8 @@ final class ClientTests: XCTestCase {
     func testCleanupMakesOneRoundAfterA4xx() async throws {
         let c = try client { r in
             switch (r.method, path(r)) {
-            case ("POST", "/prefix/prompt"): return (403, Data("forbidden".utf8))
-            case ("GET", "/prefix/queue"): return (200, json(#"{"queue_running": [], "queue_pending": []}"#))
+            case ("POST", "/prefix/api/prompt"): return (403, Data("forbidden".utf8))
+            case ("GET", "/prefix/api/queue"): return (200, json(#"{"queue_running": [], "queue_pending": []}"#))
             default: return (200, Data())
             }
         }

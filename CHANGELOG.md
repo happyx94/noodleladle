@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.1
+
+- Core calls now use the `/api` paths (`/api/prompt`, `/api/queue`, `/api/history`, `/api/view` and
+  the rest). ComfyUI 0.50.0 deprecates the unprefixed routes and logs a warning for each one used.
+  Every tagged ComfyUI release (0.0.1 on) serves `/api`. On a server or proxy that only answers the old
+  paths, the first 404 makes the client check `/system_stats`, then it stays on the old paths. A 404
+  for something that's really missing costs one check when the server answers it clearly; an unclear
+  answer (a proxy asking for auth, a login page) is checked again on the next 404. The websocket stays
+  at `/ws`.
+- `viewURL(_:)` now returns an `/api/view` URL.
+- CI fails if the server logs an unprefixed-route warning during the integration tests.
+
 ## 0.2.0
 
 - Jobs API: `jobs(_:)` lists queued, running and finished prompts with status and workflow filters, sorting
