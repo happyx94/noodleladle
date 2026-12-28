@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.2
+
+- `InvalidBaseURL`'s description no longer repeats the URL, which could hold a password or a `?token=`. The `url`
+  property still has the URL as passed.
+
 ## 0.4.1
 
 - Redirects with a relative `Location` now resolve against the URL that sent them. On Linux and Android,

@@ -73,10 +73,11 @@ public struct UnexpectedResponse: Error, Sendable, CustomStringConvertible {
 
 /// The base URL passed to ``ComfyUIClient/init(baseURL:headers:clientID:session:)`` can't be used.
 public struct InvalidBaseURL: Error, Sendable, CustomStringConvertible {
+    /// The URL as passed. It's left out of ``description``, since it may hold a password or token.
     public var url: URL
     public var reason: String
 
-    public var description: String { "invalid ComfyUI base URL \(url.absoluteString): \(reason)" }
+    public var description: String { "invalid ComfyUI base URL: \(reason)" }
 }
 
 /// The server doesn't have the jobs API, or the part of it that was called. ``ComfyUIClient/jobs(_:)`` and

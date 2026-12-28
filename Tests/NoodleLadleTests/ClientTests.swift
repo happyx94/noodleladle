@@ -32,6 +32,15 @@ final class ClientTests: XCTestCase {
         }
     }
 
+    func testBaseURLErrorsNeverRepeatTheURL() {
+        for bad in ["http://h.test/?token=hunter2", "ftp://u:hunter2@h.test", "http://u:hunter2@h.test/#x", "comfy:hunter2@h.test"] {
+            XCTAssertThrowsError(try ComfyUIClient(baseURL: URL(string: bad)!), bad) { error in
+                XCTAssertFalse(String(describing: error).contains("hunter2"), "\(bad): \(error)")
+                XCTAssertFalse(error.localizedDescription.contains("hunter2"), "\(bad): \(error.localizedDescription)")
+            }
+        }
+    }
+
     func testQueuePromptSendsClientIDAndHeaders() async throws {
         let c = try client({ _ in (200, json(#"{"prompt_id": "p1", "number": 3, "node_errors": {}}"#)) }, headers: ["X-Token": "t"])
         let w = try Workflow(json: #"{"1": {"class_type": "SaveImage", "inputs": {}}}"#)
