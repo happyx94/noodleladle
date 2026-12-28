@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.1
+
+- Redirects with a relative `Location` now resolve against the URL that sent them. On Linux and Android,
+  Foundation resolved them against the server root, so a server behind a path prefix (say `/comfy`) that answered
+  `Location: next` sent the client to `/next` instead of `/comfy/.../next`. Absolute locations are left to the system.
+  Apple platforms already did this right.
+- New redirect test for a relative redirect behind a prefix.
+
 ## 0.4.0
 
 - New `cancelPrompts(_:)` cancels several prompts and returns the ids that had something to cancel.

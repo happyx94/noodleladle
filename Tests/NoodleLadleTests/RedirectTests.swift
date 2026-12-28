@@ -46,4 +46,13 @@ final class RedirectTests: XCTestCase {
         XCTAssertEqual(h["x-api-key"], "k")
         XCTAssertEqual(h["x-trace"], "1")
     }
+
+    func testRelativeRedirectBehindPathPrefix() async throws {
+        // A relative Location resolves against the request URL, not the server root (Linux and Android used to
+        // send this to /system_stats2).
+        let h = try await echoed("/sub")
+        let path = try XCTUnwrap(h["x-path"]?.stringValue)
+        XCTAssertTrue(path.hasPrefix("/sub/") && path.hasSuffix("/system_stats2"), path)
+        XCTAssertEqual(h["x-api-key"], "k")
+    }
 }

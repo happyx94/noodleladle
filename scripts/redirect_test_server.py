@@ -2,7 +2,8 @@
 """Two local HTTP servers for RedirectTests. Port A redirects, both echo request headers as JSON.
 
 The client is pointed at http://127.0.0.1:A/<case>, so a call like systemStats() requests
-/<case>/system_stats. /cross goes to port B, /cross-host to localhost on port B, /same stays on A.
+/<case>/system_stats. /cross goes to port B, /cross-host to localhost on port B, /same stays on A. /sub/.../<name>
+answers with the relative Location "<name>2", which stays under /sub (a server behind a path prefix).
 """
 import json
 import socket
@@ -22,7 +23,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.redirect(f"http://localhost:{PORT_B}/echo")
         if self.path.startswith("/same/"):
             return self.redirect("/echo")
+        path = self.path.split("?")[0]
+        if path.startswith("/sub/") and not path.endswith("2"):
+            return self.redirect(path.rsplit("/", 1)[1] + "2")
         echoed = {k.lower(): v for k, v in self.headers.items()}
+        echoed["x-path"] = path
         echoed["x-served-by"] = "a" if self.server.server_address[1] == PORT_A else "b"
         body = json.dumps(echoed).encode()
         self.send_response(200)
