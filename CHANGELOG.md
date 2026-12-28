@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
 
 - Jobs API: `jobs(_:)` lists queued, running and finished prompts with status and workflow filters, sorting
   and paging; `job(_:)` gets one job with its outputs; `cancelJob(_:)` and `cancelJobs(_:)` cancel jobs
