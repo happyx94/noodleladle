@@ -38,6 +38,14 @@ Unofficial. Not affiliated with or endorsed by Comfy Org.
 - ``ComfyEvent``
 - ``StatusMessage``
 
+### Jobs
+
+- ``Job``
+- ``JobPage``
+- ``JobsQuery``
+- ``JobStatus``
+- ``JobSort``
+
 ### Queue and server
 
 - ``QueueState``
@@ -54,6 +62,8 @@ Unofficial. Not affiliated with or endorsed by Comfy Org.
 - ``ComfyHTTPError``
 - ``UnexpectedResponse``
 - ``InvalidBaseURL``
+- ``JobsUnsupported``
+- ``InvalidJobID``
 - ``WorkflowError``
 
 ### Supporting types

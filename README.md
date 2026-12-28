@@ -79,8 +79,30 @@ The server sends prompt events to the socket whose client id queued the prompt. 
 | `systemStats()` | `/system_stats` |
 | `modelFolders()`, `models(in:)`, `embeddings()` | `/models`, `/embeddings` |
 | `free(unloadModels:freeMemory:)` | `POST /free` |
+| `jobs(_:)`, `job(_:)`, `cancelJob(_:)`, `cancelJobs(_:)` | `/api/jobs` |
 
 Responses that vary a lot between servers and custom nodes (`objectInfo`, history `raw`, node outputs) come back as `JSONValue` instead of fixed types.
+
+## Jobs
+
+ComfyUI 0.6.0 added a jobs API that lists queued, running and finished prompts in one place, with filters and paging. The job id is the prompt id.
+
+```swift
+let page = try await comfy.jobs(JobsQuery(status: [.pending, .inProgress], limit: 20))
+for job in page.jobs {
+    print(job.id, job.status, job.created as Any)
+}
+
+if let job = try await comfy.job(promptID) {  // nil if the server doesn't know the id
+    print(job.status, job.files().count)
+}
+
+let cancelled = try await comfy.cancelJob(promptID)
+```
+
+`job(_:)` adds outputs for finished jobs, and `files()` lists them like a history entry does. `cancelJob(_:)` and `cancelJobs(_:)` interrupt a running job or take a pending one off the queue; a finished or unknown id gives `false`, not an error. `cancelJobs(_:)` only takes lowercase UUIDs, like the server, and checks them before sending (`InvalidJobID`).
+
+Versions: the list and single-job calls need ComfyUI 0.6.0 or newer, the `cancelled` status 0.9.0 (older servers call those jobs failed) and the cancel calls 0.26.0. On an older server the calls throw `JobsUnsupported`. Filtering by `.cancelled` on 0.6 to 0.8 gives a 400 `ComfyHTTPError`.
 
 ## Auth and proxies
 
@@ -105,7 +127,7 @@ CI runs the unit and redirect tests on an Android emulator for each release. Liv
 ## Compatibility
 
 - Swift 6.0 or newer. macOS 13, iOS 16, tvOS 16, watchOS 9, visionOS 1, Linux, Android (Swift SDK for Android).
-- Tested in CI against ComfyUI v0.50.0 running on CPU, on Linux (Swift 6.0 and 6.4) and macOS: upload, run, websocket events, download, a rejected prompt, and cancelling a run while it is queued, running, or still waiting for the server's queue answer, with and without the websocket.
+- Tested in CI against ComfyUI v0.50.0 running on CPU, on Linux (Swift 6.0 and 6.4) and macOS: upload, run, websocket events, download, a rejected prompt, and cancelling a run while it is queued, running, or still waiting for the server's queue answer, with and without the websocket, and the jobs API: listing, paging, single jobs and cancelling.
 
 ## License
 

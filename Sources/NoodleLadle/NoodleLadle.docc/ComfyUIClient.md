@@ -27,6 +27,13 @@
 - ``deleteHistory(_:)``
 - ``clearHistory()``
 
+### Jobs
+
+- ``jobs(_:)``
+- ``job(_:)``
+- ``cancelJob(_:)``
+- ``cancelJobs(_:)``
+
 ### Files
 
 - ``uploadImage(_:filename:subfolder:type:overwrite:)``

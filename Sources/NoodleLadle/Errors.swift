@@ -79,6 +79,24 @@ public struct InvalidBaseURL: Error, Sendable, CustomStringConvertible {
     public var description: String { "invalid ComfyUI base URL \(url.absoluteString): \(reason)" }
 }
 
+/// The server doesn't have the jobs API, or the part of it that was called. ``ComfyUIClient/jobs(_:)`` and
+/// ``ComfyUIClient/job(_:)`` need ComfyUI 0.6.0 or newer; the cancel calls need 0.26.0 or newer.
+public struct JobsUnsupported: Error, Sendable, CustomStringConvertible {
+    /// What the server sent: 404 or 405.
+    public var response: ComfyHTTPError
+
+    public var description: String { "server doesn't support this jobs API call (\(response.message))" }
+}
+
+/// Job ids that the call can't use. ``ComfyUIClient/cancelJobs(_:)`` only takes lowercase UUIDs, like the server.
+public struct InvalidJobID: Error, Sendable, CustomStringConvertible {
+    public var ids: [String]
+
+    public var description: String {
+        ids == [""] ? "empty job id" : "job ids must be lowercase UUIDs: " + ids.map { "\"\($0)\"" }.joined(separator: ", ")
+    }
+}
+
 extension ComfyHTTPError: LocalizedError { public var errorDescription: String? { description } }
 extension PromptRejected: LocalizedError { public var errorDescription: String? { description } }
 extension ExecutionFailed: LocalizedError { public var errorDescription: String? { description } }
@@ -86,3 +104,5 @@ extension ExecutionInterrupted: LocalizedError { public var errorDescription: St
 extension PromptLost: LocalizedError { public var errorDescription: String? { description } }
 extension UnexpectedResponse: LocalizedError { public var errorDescription: String? { description } }
 extension InvalidBaseURL: LocalizedError { public var errorDescription: String? { description } }
+extension JobsUnsupported: LocalizedError { public var errorDescription: String? { description } }
+extension InvalidJobID: LocalizedError { public var errorDescription: String? { description } }

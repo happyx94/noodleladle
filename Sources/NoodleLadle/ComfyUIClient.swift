@@ -597,11 +597,11 @@ public final class ComfyUIClient: Sendable {
         return r
     }
 
-    private func get(_ segments: [String], _ query: KeyValuePairs<String, String?> = [:]) -> URLRequest {
+    func get(_ segments: [String], _ query: KeyValuePairs<String, String?> = [:]) -> URLRequest {
         request(url(segments, query))
     }
 
-    private func post(_ segments: [String], _ json: JSONValue, timeout: TimeInterval? = nil) throws -> URLRequest {
+    func post(_ segments: [String], _ json: JSONValue, timeout: TimeInterval? = nil) throws -> URLRequest {
         var r = request(url(segments), method: "POST", timeout: timeout)
         r.setValue("application/json", forHTTPHeaderField: "Content-Type")
         r.httpBody = try json.jsonData()
@@ -609,7 +609,7 @@ public final class ComfyUIClient: Sendable {
     }
 
     /// Runs a call and returns the body; non-2xx responses throw.
-    private func exchange(
+    func exchange(
         _ request: URLRequest, onError: (Int, Data) -> any Error = ComfyUIClient.httpError
     ) async throws -> Data {
         let (data, response) = try await session.fetch(request)

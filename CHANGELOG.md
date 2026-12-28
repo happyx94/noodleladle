@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Jobs API: `jobs(_:)` lists queued, running and finished prompts with status and workflow filters, sorting
+  and paging; `job(_:)` gets one job with its outputs; `cancelJob(_:)` and `cancelJobs(_:)` cancel jobs
+  whatever state they're in. Needs ComfyUI 0.6.0 (list and get) or 0.26.0 (cancel). Older servers throw
+  `JobsUnsupported`; only the jobs API's own "Job not found" makes `job(_:)` return nil.
+- CI runs the jobs API against a real ComfyUI on Linux and macOS.
 - CI runs the tests on an Android emulator (x86_64, API 28, Swift 6.4.4), including the local
   test server cases. Before, Android was build only.
 - The Android test build treats warnings as errors too.

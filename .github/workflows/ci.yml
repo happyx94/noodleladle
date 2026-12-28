@@ -180,6 +180,9 @@ jobs:
           for t in testCancelInterruptsRunning testCancelWhilePending testInterruptedElsewhere testCancelAroundQueueAnswer testQueueAnswerLost testPromptLandsAfterFirstCleanupCheck; do
             grep -q "CancelIntegrationTests.$t' passed" it.log
           done
+          for t in testJobsLifecycle testJobCancelRunning testJobCancelBatch testJobNotFound; do
+            grep -q "JobsIntegrationTests.$t' passed" it.log
+          done
           if [ "${{ matrix.socket }}" = "1" ]; then grep -q "CancelIntegrationTests.testOnEventErrorInterrupts' passed" it.log; fi
           # The websocket stream test only runs where libcurl supports websockets.
           if [ "${{ matrix.socket }}" = "1" ]; then grep -q "IntegrationTests.testEventsStream' passed" it.log; fi

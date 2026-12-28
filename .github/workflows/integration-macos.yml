@@ -59,6 +59,9 @@ jobs:
           for t in testCancelInterruptsRunning testCancelWhilePending testInterruptedElsewhere testCancelAroundQueueAnswer testQueueAnswerLost testPromptLandsAfterFirstCleanupCheck testOnEventErrorInterrupts; do
             grep -q "CancelIntegrationTests $t\]' passed" it.log
           done
+          for t in testJobsLifecycle testJobCancelRunning testJobCancelBatch testJobNotFound; do
+            grep -q "JobsIntegrationTests $t\]' passed" it.log
+          done
       - name: Server log
         if: always()
         run: tail -n 200 comfyui.log || true
