@@ -195,4 +195,95 @@ final class CancelTests: XCTestCase {
         XCTAssertEqual(fake.state.withLock { $0.running }, "other")
         XCTAssertEqual(deletes + interrupts, 0)
     }
+
+    // MARK: several at once
+
+    func testCancelPromptsJobsAPI() async throws {
+        let (c, fake) = try client(.init(pending: ["a", "b", "c"], running: "r", jobsCancel: true))
+        let got = try await c.cancelPrompts(["r", "c", "gone", "a", "c"])
+        XCTAssertEqual(got, ["r", "c", "a"])
+        XCTAssertEqual(fake.state.withLock { $0.pending }, ["b"])
+        XCTAssertNil(fake.state.withLock { $0.running })
+        // Pending first in run order, then the unlisted id, the running one last; c only once.
+        let sent = StubProtocol.requests.map(path).filter { $0.hasPrefix("/c/api/jobs/") }
+        XCTAssertEqual(sent, ["/c/api/jobs/a/cancel", "/c/api/jobs/c/cancel", "/c/api/jobs/gone/cancel", "/c/api/jobs/r/cancel"])
+        XCTAssertEqual(deletes + interrupts, 0)
+    }
+
+    func testCancelPromptsOldServer() async throws {
+        let (a, b, r) = (
+            "0a0a0a0a-0000-4000-8000-00000000000a", "0b0b0b0b-0000-4000-8000-00000000000b",
+            "0c0c0c0c-0000-4000-8000-00000000000c"
+        )
+        let (c, fake) = try client(.init(pending: [a, b], running: r))
+        let got = try await c.cancelPrompts([r, b, UUID().uuidString.lowercased()])
+        XCTAssertEqual(got, [r, b])
+        XCTAssertEqual(fake.state.withLock { $0.pending }, [a])
+        XCTAssertNil(fake.state.withLock { $0.running })
+        XCTAssertEqual(jobsCancels, 1, "the first 404 is remembered")
+        XCTAssertEqual(c.jobsCancel.withLock { $0 }, false)
+        XCTAssertEqual(deletes, 1, "only the pending prompt gets a queue delete")
+        // The pending prompt goes before the running one is interrupted.
+        let steps = StubProtocol.requests.filter { $0.method == "POST" && ["/c/api/queue", "/c/api/interrupt"].contains(path($0)) }
+        XCTAssertGreaterThanOrEqual(steps.count, 2)
+        XCTAssertEqual(steps.first.map(path), "/c/api/queue")
+        XCTAssertEqual(steps.first.flatMap { try? JSONValue.parse($0.body) }?["delete"]?.arrayValue?.first?.stringValue, b)
+        XCTAssertEqual(steps.dropFirst().first.map(path), "/c/api/interrupt")
+        XCTAssertEqual(steps.dropFirst().first.flatMap { try? JSONValue.parse($0.body) }?["prompt_id"]?.stringValue, r)
+    }
+
+    func testCancelPromptsStopsAtFirstError() async throws {
+        let (c, _) = try client(.init(pending: ["a", "b"], jobsCancel: true, jobsStatus: 500))
+        do {
+            _ = try await c.cancelPrompts(["b", "a"])
+            XCTFail("want an error")
+        } catch let e as CancelPromptsFailed {
+            XCTAssertEqual(e.promptID, "a")
+            XCTAssertEqual(e.cancelled, [])
+            XCTAssertEqual((e.underlying as? ComfyHTTPError)?.statusCode, 500)
+        }
+        XCTAssertEqual(jobsCancels, 1)
+    }
+
+    func testCancelPromptsKeepsWhatWasDone() async throws {
+        let fake = FakeQueue(.init(pending: ["a"], jobsCancel: true))
+        StubProtocol.reset { r in
+            let out = fake.handle(r)
+            // After the first jobs cancel answers, the server starts failing.
+            if path(r).hasPrefix("/c/api/jobs/") { fake.state.withLock { $0.jobsStatus = 500 } }
+            return out
+        }
+        let c = try ComfyUIClient(baseURL: URL(string: "http://comfy.test/c")!, session: StubProtocol.session())
+        do {
+            _ = try await c.cancelPrompts(["zzz", "a"])
+            XCTFail("want an error")
+        } catch let e as CancelPromptsFailed {
+            XCTAssertEqual(e.cancelled, ["a"])
+            XCTAssertEqual(e.promptID, "zzz")
+        }
+    }
+
+    func testCancelPromptsNoIDsAndEmptyID() async throws {
+        let (c, _) = try client(.init())
+        let none = try await c.cancelPrompts([])
+        XCTAssertEqual(none, [])
+        do {
+            _ = try await c.cancelPrompts(["a", ""])
+            XCTFail("want an error")
+        } catch is InvalidJobID {}
+        XCTAssertTrue(StubProtocol.requests.isEmpty)
+    }
+
+    func testCancelOrder() {
+        func item(_ n: Double, _ id: String) -> QueueItem { QueueItem(number: n, promptID: id, raw: []) }
+        // Heap order, as ComfyUI sends it.
+        let q = QueueState(
+            running: [item(1, "r")], pending: [item(2, "p2"), item(5, "p5"), item(-1, "front"), item(3, "p3")])
+        XCTAssertEqual(
+            ComfyUIClient.cancelOrder(q, ["r", "p5", "x", "front", "p3"]), ["front", "p3", "p5", "x", "r"])
+        // An id listed twice in the queue, or both pending and running, still comes out once.
+        let q2 = QueueState(
+            running: [item(1, "both")], pending: [item(4, "twice"), item(2, "both"), item(3, "twice")])
+        XCTAssertEqual(ComfyUIClient.cancelOrder(q2, ["twice", "both"]), ["both", "twice"])
+    }
 }

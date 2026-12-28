@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.0
+
+- New `cancelPrompts(_:)` cancels several prompts and returns the ids that had something to cancel.
+  Each id goes through `cancelPrompt(_:)`, pending prompts first in run order and a running one last,
+  so stopping one doesn't hand the worker to another prompt from the list. It doesn't use
+  `POST /api/jobs/cancel`, since that call only reports whether any id was cancelled. A failed request
+  throws the new `CancelPromptsFailed`, with the ids cancelled before it.
+- New integration test runs `cancelPrompts(_:)` against a real ComfyUI on both paths.
+
 ## 0.3.0
 
 - New `cancelPrompt(_:)` stops a pending or running prompt on any server. On ComfyUI 0.26.0 and newer

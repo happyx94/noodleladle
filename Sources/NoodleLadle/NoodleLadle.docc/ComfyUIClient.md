@@ -16,6 +16,7 @@
 - ``queuePrompt(_:promptID:front:extraData:partialExecutionTargets:)``
 - ``events()``
 - ``cancelPrompt(_:)``
+- ``cancelPrompts(_:)``
 - ``interrupt(promptID:)``
 
 ### Queue and history

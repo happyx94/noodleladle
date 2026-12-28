@@ -8,7 +8,7 @@ Swift client for a self-hosted [ComfyUI](https://github.com/Comfy-Org/ComfyUI) s
 Unofficial. Not affiliated with or endorsed by Comfy Org. For Comfy Cloud, use Comfy Org's own SDK. This one talks to the server API that a ComfyUI install serves on port 8188. It's the Swift sibling of [noodlepot](https://github.com/happyx94/noodlepot) (Kotlin).
 
 ```swift
-.package(url: "https://github.com/happyx94/noodleladle", from: "0.1.1")
+.package(url: "https://github.com/happyx94/noodleladle", from: "0.4.0")
 ```
 
 Then add the `NoodleLadle` product to your target.
@@ -74,7 +74,7 @@ Core calls go to the `/api` paths (`/api/prompt`, `/api/queue` and so on), which
 | `queuePrompt(_:)` | `POST /api/prompt` |
 | `queue()`, `deleteFromQueue(_:)`, `clearQueue()` | `/api/queue` |
 | `interrupt(promptID:)` | `POST /api/interrupt` |
-| `cancelPrompt(_:)` | `POST /api/jobs/{id}/cancel`, or `/api/queue` and `/api/interrupt` on older servers |
+| `cancelPrompt(_:)`, `cancelPrompts(_:)` | `POST /api/jobs/{id}/cancel`, or `/api/queue` and `/api/interrupt` on older servers |
 | `history(maxItems:offset:)`, `history(promptID:)`, `deleteHistory(_:)`, `clearHistory()` | `/api/history` |
 | `view(_:)`, `download(_:to:)`, `viewURL(_:)` | `GET /api/view` |
 | `uploadImage(...)`, `uploadMask(...)` | `/api/upload/image`, `/api/upload/mask` |
@@ -93,6 +93,14 @@ let cancelled = try await comfy.cancelPrompt(promptID)
 ```
 
 `cancelPrompt(_:)` stops a prompt whether it's waiting or running, on any server. It uses the jobs API's cancel call where the server has it (0.26.0 on). Older servers get a queue delete plus an interrupt by id, which only stops that prompt from 0.3.57 on. A 404 or 405 from the jobs call (for a UUID prompt id) switches the client to the older calls for good. On servers that check the id, a running prompt is waited on: the call returns once the server no longer lists it as running, resending the cancel meanwhile, for up to about 5s. A node that never checks for interrupts can make it take the full 5s. A finished or unknown id gives `false`, not an error. An error doesn't mean nothing was cancelled, since a later step can fail after an earlier one went through. To stop a prompt started with `run`, cancel its task instead; it cleans up the same way.
+
+To cancel several at once:
+
+```swift
+let cancelled = try await comfy.cancelPrompts(ids)
+```
+
+`cancelPrompts(_:)` returns the ids that had something to cancel. It goes through `cancelPrompt(_:)` for each one, pending prompts first in the order they would run and a running one last, so stopping one doesn't hand the worker to another prompt from the list. ComfyUI's batch call (`cancelJobs(_:)`) only says whether any of them was cancelled, so it isn't used here. It stops at the first failed request and throws `CancelPromptsFailed`, which carries the ids it cancelled before that.
 
 ## Jobs
 
@@ -138,7 +146,7 @@ CI runs the unit and redirect tests on an Android emulator for each release. Liv
 ## Compatibility
 
 - Swift 6.0 or newer. macOS 13, iOS 16, tvOS 16, watchOS 9, visionOS 1, Linux, Android (Swift SDK for Android).
-- Tested in CI against ComfyUI v0.50.0 running on CPU, on Linux (Swift 6.0 and 6.4) and macOS: upload, run, websocket events, download, a rejected prompt, and cancelling a run while it is queued, running, or still waiting for the server's queue answer, with and without the websocket, the jobs API (listing, paging, single jobs and cancelling) and `cancelPrompt(_:)` on both the jobs API and the older calls.
+- Tested in CI against ComfyUI v0.50.0 running on CPU, on Linux (Swift 6.0 and 6.4) and macOS: upload, run, websocket events, download, a rejected prompt, and cancelling a run while it is queued, running, or still waiting for the server's queue answer, with and without the websocket, the jobs API (listing, paging, single jobs and cancelling) and `cancelPrompt(_:)` and `cancelPrompts(_:)` on both the jobs API and the older calls.
 
 ## License
 

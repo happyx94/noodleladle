@@ -196,6 +196,57 @@ public final class ComfyUIClient: Sendable {
         return true
     }
 
+    /// Cancel several prompts, pending or running, on any server version. Returns the ids that had something to
+    /// cancel, in the order given. Finished and unknown ids are left out, not errors. Repeated ids count once.
+    ///
+    /// Each id goes through ``cancelPrompt(_:)``, so every cancel is checked on the server for that id alone (on
+    /// ComfyUI 0.26.0 and newer) and a running prompt is waited on the same way. ComfyUI's batch call
+    /// (`POST /api/jobs/cancel`, see ``cancelJobs(_:)``) only answers whether any of the ids was cancelled, which is
+    /// why this doesn't use it: if you don't need to know which ones, `cancelJobs` is a single request.
+    ///
+    /// The order is picked from one `/api/queue` snapshot: pending prompts first, in the order they would run, then
+    /// ids the snapshot didn't list, then a running one last, so stopping one doesn't hand the worker to another
+    /// prompt from the list. If the queue moves after the snapshot, a listed prompt can still start; it's then
+    /// cancelled as running.
+    ///
+    /// It stops at the first failed request.
+    /// - Throws: ``InvalidJobID`` for an empty id (before any request), the error from the queue snapshot as is, or
+    ///   ``CancelPromptsFailed`` with the ids cancelled before the failure. If the calling task is cancelled
+    ///   partway, that's a ``CancelPromptsFailed`` whose ``CancelPromptsFailed/underlying`` is a
+    ///   `CancellationError`.
+    public func cancelPrompts(_ promptIDs: [String]) async throws -> [String] {
+        guard !promptIDs.contains("") else { throw InvalidJobID(ids: [""]) }
+        var seen = Set<String>()
+        let ids = promptIDs.filter { seen.insert($0).inserted }
+        guard !ids.isEmpty else { return [] }
+        let q = try await queue()
+        var cancelled = Set<String>()
+        for id in Self.cancelOrder(q, ids) {
+            do {
+                if try await cancelPrompt(id) { cancelled.insert(id) }
+            } catch {
+                throw CancelPromptsFailed(cancelled: ids.filter(cancelled.contains), promptID: id, underlying: error)
+            }
+        }
+        return ids.filter(cancelled.contains)
+    }
+
+    /// The order ``cancelPrompts(_:)`` works in: pending in run order, then ids the snapshot doesn't list, then
+    /// running ones.
+    static func cancelOrder(_ q: QueueState, _ ids: [String]) -> [String] {
+        let wanted = Set(ids)
+        // ComfyUI sends the pending list in heap order, not run order; the lowest number runs first.
+        let pending = q.pending.enumerated()
+            .filter { wanted.contains($0.element.promptID) }
+            .sorted { ($0.element.number, $0.offset) < ($1.element.number, $1.offset) }
+        var placed = Set<String>()
+        var out: [String] = []
+        for (_, item) in pending where placed.insert(item.promptID).inserted { out.append(item.promptID) }
+        let runningIDs = Set(q.running.map(\.promptID))
+        let rest = ids.filter { !placed.contains($0) }
+        return out + rest.filter { !runningIDs.contains($0) } + rest.filter(runningIDs.contains)
+    }
+
     // MARK: History and outputs
 
     /// Recent history. `offset` skips that many of the newest entries.

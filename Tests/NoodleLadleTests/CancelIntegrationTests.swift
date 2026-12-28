@@ -347,6 +347,49 @@ extension CancelIntegrationTests {
     }
 }
 
+extension CancelIntegrationTests {
+    /// cancelPrompts takes several pending prompts off the queue and stops the running one, leaving a prompt that
+    /// wasn't listed alone. It returns exactly the ids it cancelled, in the order given.
+    func testCancelPrompts() async throws { try await cancelPromptsCase(oldCalls: false) }
+
+    /// The same on the path older servers take.
+    func testCancelPromptsOldCalls() async throws { try await cancelPromptsCase(oldCalls: true) }
+
+    private func cancelPromptsCase(oldCalls: Bool) async throws {
+        let c = try await client()
+        try await settle(c)
+        if oldCalls { c.jobsCancel.withLock { $0 = false } }
+        let blocker = try await c.queuePrompt(try sleep(120)).promptID
+        var waiting: [String] = []
+        for _ in 0..<3 { waiting.append(try await c.queuePrompt(try sleep(1)).promptID) }
+        try await waitUntil("the blocker to be listed as running") { try await c.queue().running.contains { $0.promptID == blocker } }
+
+        let unknown = UUID().uuidString.lowercased()
+        let got = try await c.cancelPrompts([blocker, waiting[2], unknown, waiting[0]])
+        XCTAssertEqual(got, [blocker, waiting[2], waiting[0]])
+        let q = try await c.queue()
+        for id in [blocker, waiting[0], waiting[2]] {
+            XCTAssertFalse(has(q, id), "\(id) still queued or running: \(q)")
+        }
+        try await waitUntil("an interrupted history entry") {
+            guard let h = try await c.history(promptID: blocker) else { return false }
+            return h.messages.contains { $0.event == "execution_interrupted" }
+        }
+        // The one left out runs to the end.
+        try await waitUntil("the unlisted prompt to finish") {
+            guard let h = try await c.history(promptID: waiting[1]) else { return false }
+            return h.messages.contains { $0.event == "execution_success" }
+        }
+        for id in [waiting[0], waiting[2]] {
+            let h = try await c.history(promptID: id)
+            XCTAssertNil(h, "cancelled pending prompt \(id) ran anyway")
+        }
+        XCTAssertEqual(c.jobsCancel.withLock { $0 }, !oldCalls)
+        let again = try await c.cancelPrompts([blocker, unknown])
+        XCTAssertEqual(again, [], "finished and unknown prompts")
+    }
+}
+
 /// Passes requests through to the real server and records them. For POST /prompt it notes when the server
 /// accepted the prompt, can hold the answer back for `answerDelay` seconds, or with `loseAnswer` hands the client
 /// a dropped connection instead. With `forwardDelay` as well, the client gets the dropped connection at once and the

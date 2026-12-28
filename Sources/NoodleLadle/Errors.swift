@@ -97,6 +97,20 @@ public struct InvalidJobID: Error, Sendable, CustomStringConvertible {
     }
 }
 
+/// ``ComfyUIClient/cancelPrompts(_:)`` failed partway. As with ``ComfyUIClient/cancelPrompt(_:)``, the failure
+/// doesn't prove ``CancelPromptsFailed/promptID`` wasn't cancelled.
+public struct CancelPromptsFailed: Error, Sendable, CustomStringConvertible {
+    /// The ids cancelled before the failure, in the order they were passed in.
+    public var cancelled: [String]
+    /// The id the failed request was for.
+    public var promptID: String
+    /// The error from that request: ``ComfyHTTPError``, a `URLError`, or `CancellationError` if the calling task
+    /// was cancelled.
+    public var underlying: any Error
+
+    public var description: String { "cancel \(promptID): \(underlying)" }
+}
+
 extension ComfyHTTPError: LocalizedError { public var errorDescription: String? { description } }
 extension PromptRejected: LocalizedError { public var errorDescription: String? { description } }
 extension ExecutionFailed: LocalizedError { public var errorDescription: String? { description } }
@@ -106,3 +120,4 @@ extension UnexpectedResponse: LocalizedError { public var errorDescription: Stri
 extension InvalidBaseURL: LocalizedError { public var errorDescription: String? { description } }
 extension JobsUnsupported: LocalizedError { public var errorDescription: String? { description } }
 extension InvalidJobID: LocalizedError { public var errorDescription: String? { description } }
+extension CancelPromptsFailed: LocalizedError { public var errorDescription: String? { description } }

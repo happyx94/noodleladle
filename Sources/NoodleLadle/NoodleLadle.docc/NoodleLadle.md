@@ -64,6 +64,7 @@ Unofficial. Not affiliated with or endorsed by Comfy Org.
 - ``InvalidBaseURL``
 - ``JobsUnsupported``
 - ``InvalidJobID``
+- ``CancelPromptsFailed``
 - ``WorkflowError``
 
 ### Supporting types
