@@ -5,7 +5,7 @@
 
 Swift client for a self-hosted [ComfyUI](https://github.com/Comfy-Org/ComfyUI) server. Queue a workflow, follow its progress over the websocket, then download the outputs. async/await, Swift 6 language mode, no dependencies. Runs on Apple platforms, Linux and Android.
 
-Unofficial. Not affiliated with or endorsed by Comfy Org. For Comfy Cloud, use Comfy Org's own SDK. This one talks to the server API that a ComfyUI install serves on port 8188. It's the Swift sibling of [noodlepot](https://github.com/happyx94/noodlepot) (Kotlin).
+Unofficial. Not affiliated with or endorsed by Comfy Org. For Comfy Cloud, use Comfy Org's own SDK. This one talks to the server API that a ComfyUI install serves on port 8188. It's the Swift sibling of [noodlepot](https://github.com/happyx94/noodlepot) (Kotlin), [noodlewok](https://github.com/happyx94/noodlewok) (Go) and [noodlebowl](https://github.com/happyx94/noodlebowl) (Rust).
 
 ```swift
 .package(url: "https://github.com/happyx94/noodleladle", from: "0.4.3")
