@@ -44,7 +44,9 @@ public final class ComfyUIClient: Sendable {
 
     /// - Parameters:
     ///   - baseURL: server root. A path prefix such as `https://example.com/comfy` works for servers behind a
-    ///     reverse proxy. It must be `http` or `https`, without a query or fragment.
+    ///     reverse proxy. It must be `http` or `https`, without a query or fragment. A password in it is replaced
+    ///     with `REDACTED` in the URLs inside the `URLError`s this client throws (and in their messages, unless it's
+    ///     shorter than 4 characters). A user name is left as is.
     ///   - headers: headers your proxy needs, such as `Authorization`. Sent with every request.
     ///   - clientID: websocket client id; a new lowercase UUID by default.
     ///   - session: session to use. By default the client makes its own with a

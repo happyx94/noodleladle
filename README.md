@@ -8,7 +8,7 @@ Swift client for a self-hosted [ComfyUI](https://github.com/Comfy-Org/ComfyUI) s
 Unofficial. Not affiliated with or endorsed by Comfy Org. For Comfy Cloud, use Comfy Org's own SDK. This one talks to the server API that a ComfyUI install serves on port 8188. It's the Swift sibling of [noodlepot](https://github.com/happyx94/noodlepot) (Kotlin).
 
 ```swift
-.package(url: "https://github.com/happyx94/noodleladle", from: "0.4.0")
+.package(url: "https://github.com/happyx94/noodleladle", from: "0.4.3")
 ```
 
 Then add the `NoodleLadle` product to your target.

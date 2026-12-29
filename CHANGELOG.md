@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.3
+
+- Transport errors no longer carry a password from the base URL. URLSession puts the full request URL into the
+  `URLError` it throws (the failing URL, the underlying error, sometimes the message), so a base URL like
+  `https://user:pass@host/comfy` leaked `pass` into logs. The password is now replaced with `REDACTED` there and in
+  websocket errors. The error keeps its type and code. Free text in the error is cleaned too, for passwords of 4 or
+  more characters; the URLs are cleaned regardless.
+
 ## 0.4.2
 
 - `InvalidBaseURL`'s description no longer repeats the URL, which could hold a password or a `?token=`. The `url`

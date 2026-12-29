@@ -41,14 +41,14 @@ final class TaskHandle: @unchecked Sendable {
 
 extension URLSession {
     /// `data(for:)` built on the completion-handler API, which every Foundation has. Cancelling the Swift task
-    /// cancels the request.
+    /// cancels the request. A password in the request URL is redacted from transport errors.
     func fetch(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         let handle = TaskHandle()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (c: CheckedContinuation<(Data, HTTPURLResponse), any Error>) in
                 let task = dataTask(with: request) { data, response, error in
                     if let error {
-                        c.resume(throwing: error)
+                        c.resume(throwing: SecretRedaction.redact(error))
                     } else if let http = response as? HTTPURLResponse {
                         c.resume(returning: (data ?? Data(), http))
                     } else {
@@ -69,7 +69,7 @@ extension URLSession {
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (c: CheckedContinuation<(HTTPURLResponse, Int64), any Error>) in
                 let task = downloadTask(with: request) { location, response, error in
-                    if let error { return c.resume(throwing: error) }
+                    if let error { return c.resume(throwing: SecretRedaction.redact(error)) }
                     guard let http = response as? HTTPURLResponse, let location else {
                         return c.resume(throwing: UnexpectedResponse(message: "not an HTTP response"))
                     }

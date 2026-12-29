@@ -106,7 +106,7 @@ final class SocketRunner: Sendable {
 
     private func fail(_ error: any Error) {
         if isClosed { return finish(nil) }
-        finish(error)
+        finish(SecretRedaction.redact(error))
     }
 
     private func finish(_ error: (any Error)?) {
