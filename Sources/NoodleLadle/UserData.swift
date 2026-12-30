@@ -81,7 +81,9 @@ extension ComfyUIClient {
     /// ``UserFile/path`` includes `dir`, so it can be read back as is. A folder that doesn't exist throws
     /// ``UserFileNotFound``; ComfyUI creates `workflows` when the first workflow is saved.
     ///
-    /// - Parameter recursive: also list files in subfolders.
+    /// - Parameters:
+    ///   - dir: The folder to list, relative to the user data folder.
+    ///   - recursive: Also list files in subfolders.
     public func userFiles(in dir: String, recursive: Bool = false) async throws -> [UserFile] {
         try Self.checkUserPath(dir)
         let q: KeyValuePairs<String, String?> = ["dir": dir, "full_info": "true", "recurse": recursive ? "true" : nil]
