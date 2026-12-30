@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.5.0
+
+- Saved workflows and other user data files: `userFiles(in:recursive:)` lists a folder such as `workflows` and returns
+  paths you can pass straight back; `readUserFile(_:)`, `writeUserFile(_:data:overwrite:)`,
+  `moveUserFile(_:to:overwrite:)` and `deleteUserFile(_:)` work on single files. Write and move don't replace an
+  existing file unless `overwrite` is true. A missing file throws `UserFileNotFound`, a refused overwrite
+  `UserFileExists`; both carry the `ComfyHTTPError`. An empty path, `.`, `..` or one starting with `/` throws
+  `InvalidUserPath`. Moving onto an existing folder needs `overwrite`, like moving onto a file.
+- Web app settings: `settings()`, `setting(_:)`, `setSetting(_:to:)` and `setSettings(_:)`. An empty id throws
+  `InvalidSettingID`.
+- Two new integration tests cover both against a real ComfyUI on Linux and macOS, including a path with a space and a
+  non-ASCII letter, overwrites, refused overwrites and a path outside the user folder.
+
 ## 0.4.3
 
 - Transport errors no longer carry a password from the base URL. URLSession puts the full request URL into the

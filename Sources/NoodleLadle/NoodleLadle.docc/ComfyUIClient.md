@@ -44,6 +44,18 @@
 - ``download(_:to:)``
 - ``viewURL(_:)``
 
+### User data and settings
+
+- ``userFiles(in:recursive:)``
+- ``readUserFile(_:)``
+- ``writeUserFile(_:data:overwrite:)``
+- ``moveUserFile(_:to:overwrite:)``
+- ``deleteUserFile(_:)``
+- ``settings()``
+- ``setting(_:)``
+- ``setSetting(_:to:)``
+- ``setSettings(_:)``
+
 ### Server info
 
 - ``systemStats()``

@@ -64,10 +64,15 @@ Unofficial. Not affiliated with or endorsed by Comfy Org.
 - ``InvalidBaseURL``
 - ``JobsUnsupported``
 - ``InvalidJobID``
+- ``UserFileNotFound``
+- ``UserFileExists``
+- ``InvalidUserPath``
+- ``InvalidSettingID``
 - ``CancelPromptsFailed``
 - ``WorkflowError``
 
 ### Supporting types
 
 - ``JSONValue``
+- ``UserFile``
 - ``CredentialStrippingRedirectDelegate``

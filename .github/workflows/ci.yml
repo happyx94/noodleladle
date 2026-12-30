@@ -193,6 +193,8 @@ jobs:
         run: |
           grep -q "IntegrationTests.testUploadRunAndDownload' passed" it.log
           grep -q "IntegrationTests.testBadWorkflowIsRejected' passed" it.log
+          grep -q "UserDataIntegrationTests.testUserDataFiles' passed" it.log
+          grep -q "UserDataIntegrationTests.testSettings' passed" it.log
           for t in testCancelInterruptsRunning testCancelWhilePending testInterruptedElsewhere testCancelAroundQueueAnswer testQueueAnswerLost testPromptLandsAfterFirstCleanupCheck testPromptLandsAfterFirstCleanupCheckOldCalls testCancelPrompt testCancelPromptOldCalls; do
             grep -q "CancelIntegrationTests.$t' passed" it.log
           done
