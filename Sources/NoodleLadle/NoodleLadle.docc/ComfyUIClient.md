@@ -63,5 +63,6 @@
 - ``objectInfo(nodeClass:)``
 - ``modelFolders()``
 - ``models(in:)``
+- ``modelMetadata(in:filename:)``
 - ``embeddings()``
 - ``free(unloadModels:freeMemory:)``

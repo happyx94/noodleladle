@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.0
+
+- `modelMetadata(in:filename:)` reads the metadata block of a `.safetensors` model file through `/api/view_metadata`.
+  Values that aren't strings come back as JSON text. A missing file, a name that doesn't end in `.safetensors` or a
+  file without metadata throws a 404 `ComfyHTTPError`.
+- A new integration test reads a small fixture model from `models/loras` on a real ComfyUI, on Linux and macOS.
+
 ## 0.5.0
 
 - Saved workflows and other user data files: `userFiles(in:recursive:)` lists a folder such as `workflows` and returns

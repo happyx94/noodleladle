@@ -365,6 +365,18 @@ public final class ComfyUIClient: Sendable {
         try Self.parse(await exchange(get(["models", folder]))).strings
     }
 
+    /// The `__metadata__` block of a `.safetensors` model file, such as the training details stored in a LoRA.
+    /// `filename` may include a subfolder, like `sdxl/style.safetensors`. Values are normally strings; any other value
+    /// comes back as its JSON text (`42`, `null`). The server answers 404, thrown as ``ComfyHTTPError``, for a missing
+    /// file, a name that doesn't end in `.safetensors`, or a file without metadata.
+    public func modelMetadata(in folder: String, filename: String) async throws -> [String: String] {
+        let body = try await exchange(get(["view_metadata", folder], ["filename": filename]))
+        guard let object = try Self.parse(body)?.objectValue else {
+            throw UnexpectedResponse(message: "/view_metadata response is not a JSON object")
+        }
+        return object.mapValues { $0.stringValue ?? $0.jsonString() }
+    }
+
     public func embeddings() async throws -> [String] {
         try Self.parse(await exchange(get(["embeddings"]))).strings
     }

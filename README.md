@@ -8,7 +8,7 @@ Swift client for a self-hosted [ComfyUI](https://github.com/Comfy-Org/ComfyUI) s
 Unofficial. Not affiliated with or endorsed by Comfy Org. For Comfy Cloud, use Comfy Org's own SDK. This one talks to the server API that a ComfyUI install serves on port 8188. It's the Swift sibling of [noodlepot](https://github.com/happyx94/noodlepot) (Kotlin), [noodlewok](https://github.com/happyx94/noodlewok) (Go) and [noodlebowl](https://github.com/happyx94/noodlebowl) (Rust).
 
 ```swift
-.package(url: "https://github.com/happyx94/noodleladle", from: "0.4.3")
+.package(url: "https://github.com/happyx94/noodleladle", from: "0.6.0")
 ```
 
 Then add the `NoodleLadle` product to your target.
@@ -80,7 +80,7 @@ Core calls go to the `/api` paths (`/api/prompt`, `/api/queue` and so on), which
 | `uploadImage(...)`, `uploadMask(...)` | `/api/upload/image`, `/api/upload/mask` |
 | `objectInfo()`, `objectInfo(nodeClass:)` | `/api/object_info` |
 | `systemStats()` | `/api/system_stats` |
-| `modelFolders()`, `models(in:)`, `embeddings()` | `/api/models`, `/api/embeddings` |
+| `modelFolders()`, `models(in:)`, `modelMetadata(in:filename:)`, `embeddings()` | `/api/models`, `/api/view_metadata`, `/api/embeddings` |
 | `free(unloadModels:freeMemory:)` | `POST /api/free` |
 | `jobs(_:)`, `job(_:)`, `cancelJob(_:)`, `cancelJobs(_:)` | `/api/jobs` |
 | `userFiles(in:recursive:)`, `readUserFile(_:)`, `writeUserFile(_:data:overwrite:)`, `moveUserFile(_:to:overwrite:)`, `deleteUserFile(_:)` | `/api/userdata` |

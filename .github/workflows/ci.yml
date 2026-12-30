@@ -174,6 +174,7 @@ jobs:
           pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cpu
           pip install -r requirements.txt
           cp ../testdata/comfyui/noodleladle_sleep.py custom_nodes/
+          cp ../testdata/comfyui/noodleladle_meta.safetensors models/loras/
       - name: Start ComfyUI
         working-directory: comfyui
         run: |
@@ -195,6 +196,7 @@ jobs:
           grep -q "IntegrationTests.testBadWorkflowIsRejected' passed" it.log
           grep -q "UserDataIntegrationTests.testUserDataFiles' passed" it.log
           grep -q "UserDataIntegrationTests.testSettings' passed" it.log
+          grep -q "ModelIntegrationTests.testModelMetadata' passed" it.log
           for t in testCancelInterruptsRunning testCancelWhilePending testInterruptedElsewhere testCancelAroundQueueAnswer testQueueAnswerLost testPromptLandsAfterFirstCleanupCheck testPromptLandsAfterFirstCleanupCheckOldCalls testCancelPrompt testCancelPromptOldCalls; do
             grep -q "CancelIntegrationTests.$t' passed" it.log
           done
